@@ -275,7 +275,10 @@ async function handleSignUp() {
           method: "POST",
           body: JSON.stringify({ id: userId, company_id: compId, emp_id: "ADMIN", full_name: fullName, email, role: "admin", device_id: getDeviceId() })
         });
-        state.mode = "cloud";
+        if (window.IS_ADMIN_PORTAL && p.role !== "admin") {
+        throw new Error("Admin Portal only! Please use the Employee App link.");
+      }
+      state.mode = "cloud";
         state.sessionUser = { id: userId, empId: "ADMIN", name: fullName, email, role: "admin", companyId: compId, cl: 12, sl: 7, pl: 15 };
         state.company.name = companyName;
         saveState();
@@ -354,6 +357,9 @@ async function handleSignIn() {
       }
       if (!p.device_id) {
         await supabaseFetch(`/rest/v1/profiles?id=eq.${p.id}`, { method: "PATCH", body: JSON.stringify({ device_id: devId }) });
+      }
+      if (window.IS_ADMIN_PORTAL && p.role !== "admin") {
+        throw new Error("Admin Portal only! Please use the Employee App link.");
       }
       state.mode = "cloud";
       state.sessionUser = { id: p.id, empId: p.emp_id || "DLP-NEW", name: p.full_name, email: p.email, phone: p.phone || "", blood: p.blood_group || "", role: p.role, companyId: p.company_id, locRequired: p.loc_required !== false, cl: p.cl_balance, sl: p.sl_balance, pl: p.pl_balance };

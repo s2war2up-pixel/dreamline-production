@@ -29,7 +29,7 @@
     </div>
 
     <!-- SIGN UP (Admin / Company) -->
-    <div id="signup-form-box">
+    <div id="signup-form-box" class="hidden">
       <h1 class="auth-title">Create your account</h1>
       <p class="auth-subtitle">Takes about 2 minutes to get started.</p>
 
@@ -82,10 +82,10 @@
       </div>
     </div>
 
-    <!-- SIGN IN (Admin & Employees) -->
-    <div id="signin-form-box" class="hidden">
-      <h1 class="auth-title">Welcome back</h1>
-      <p class="auth-subtitle">Sign in with your Employee ID (e.g. DLP-A001) or Email.</p>
+    <!-- SIGN IN (Employees) -->
+    <div id="signin-form-box">
+      <h1 class="auth-title" id="signin-heading">Employee Sign In</h1>
+      <p class="auth-subtitle" id="signin-sub">Sign in with your Employee ID (e.g. DLP-A005) or Email.</p>
 
       <div class="field">
         <label>Employee ID or Email <span class="req">*</span></label>
@@ -106,9 +106,8 @@
 
       <button class="btn-primary" onclick="handleSignIn()">Sign in</button>
 
-      <div class="auth-switch" style="margin-top:18px;">
-        New company? <button class="link-orange" onclick="switchAuthMode('signup')">Create account</button>
-        <div style="margin-top:8px;">Employee? <button class="link-orange" onclick="openJoinRequestModal()">Request to Join Company</button></div>
+      <div class="auth-switch" id="signup-switch-row" style="margin-top:18px;">
+        <div style="margin-top:4px;">New employee? <button class="link-orange" onclick="openJoinRequestModal()">Request to Join Company</button></div>
       </div>
     </div>
 
