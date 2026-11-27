@@ -1,0 +1,20 @@
+{
+  "name": "Dreamline Production",
+  "short_name": "Dreamline",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#002677",
+  "theme_color": "#002677",
+  "icons": [
+    {
+      "src": "logo.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "logo.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
