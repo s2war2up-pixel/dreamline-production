@@ -937,7 +937,7 @@ function renderHistory() {
   el.innerHTML = mine.slice(0, 30).map((s) => `
     <div class="session-card">
       <div style="display:flex;align-items:center;gap:10px;">
-        ${s.selfie ? `<img class="thumb" src="${s.selfie}" alt="Selfie" />` : ""}
+        ${s.selfie ? `<img class="thumb" src="${s.selfie}" alt="Selfie" style="cursor:pointer;" onclick="openPhotoModal('${s.selfie}', '${state.sessionUser ? state.sessionUser.name : "Employee"}')" title="Click to view full photo" />` : ""}
         <div>
           <div style="font-size:13px;font-weight:700;">${s.date} • ${s.activity}</div>
           <div style="font-size:12px;color:var(--muted);">${fmtTime(s.checkInAt)} — ${s.checkOutAt ? fmtTime(s.checkOutAt) : "Active"} (${s.method})</div>
@@ -946,6 +946,8 @@ function renderHistory() {
       <div style="display:flex;align-items:center;gap:6px;">
         ${(s.lat != null && s.lng != null) ? `<button class="icon-chip" onclick="openLocationMapModal('${s.id}')" title="View Location on Map">📍 Map</button>` : ""}
         <span class="pill ${s.outOfRadius ? "pill-red" : "pill-green"}">${s.outOfRadius ? "Outside" : "OK"}</span>
+        <button class="icon-chip" onclick="openEditSessionModal('${s.id}')" title="Edit Entry">✏️</button>
+        <button class="icon-chip" style="color:var(--danger);" onclick="adminDeleteSession('${s.id}')" title="Delete Entry">🗑️</button>
       </div>
     </div>
   `).join("");
@@ -1245,6 +1247,8 @@ async function adminForceCheckOut(sessionId) {
   if (!s) return;
   const nowIso = new Date().toISOString();
   s.checkOutAt = nowIso;
+  saveState();
+  renderAll();
   if (state.mode === "cloud") {
     try {
       await supabaseFetch(`/rest/v1/attendance_sessions?id=eq.${sessionId}`, {
@@ -1252,26 +1256,528 @@ async function adminForceCheckOut(sessionId) {
         body: JSON.stringify({ check_out_at: nowIso })
       });
     } catch (e) {
-      return toast(e.message);
+      console.warn("Cloud force check out notice:", e);
     }
   }
-  saveState();
-  renderAll();
   toast("Checked out by Admin!");
 }
 
 async function adminDeleteSession(sessionId) {
+  if (!confirm("Are you sure you want to delete this attendance record?")) return;
   state.sessions = state.sessions.filter((s) => s.id !== sessionId);
+  saveState();
+  closeModal();
+  renderAll();
   if (state.mode === "cloud") {
     try {
       await supabaseFetch(`/rest/v1/attendance_sessions?id=eq.${sessionId}`, { method: "DELETE" });
     } catch (e) {
-      return toast(e.message);
+      console.warn("Cloud delete session notice:", e);
     }
   }
+  toast("Session deleted successfully");
+}
+
+/* =========================================================
+   Admin Modals: Edit & Delete Capabilities & Photo Preview
+   ========================================================= */
+
+function openPhotoModal(imgSrc, title) {
+  if (!imgSrc) return toast("No photo available");
+  openModal(`📸 Selfie — ${title || "Employee"}`, `
+    <div style="text-align:center;padding:10px 0;">
+      <div style="max-height:60vh;overflow:hidden;border-radius:12px;margin-bottom:14px;box-shadow:0 4px 14px rgba(0,0,0,0.15);background:#0f172a;display:inline-block;">
+        <img src="${imgSrc}" alt="Selfie" style="max-width:100%;max-height:55vh;object-fit:contain;display:block;margin:0 auto;" />
+      </div>
+      <div style="display:flex;justify-content:center;gap:10px;margin-top:6px;">
+        <a href="${imgSrc}" download="selfie-${Date.now()}.jpg" class="btn-primary btn-sm" style="text-decoration:none;display:inline-flex;align-items:center;gap:4px;">⬇ Download Photo</a>
+        <button class="btn-outline btn-sm" onclick="closeModal()">Close</button>
+      </div>
+    </div>
+  `);
+}
+
+function fmtTime24(iso) {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    const h = String(d.getHours()).padStart(2, "0");
+    const m = String(d.getMinutes()).padStart(2, "0");
+    return `${h}:${m}`;
+  } catch (e) {
+    return "";
+  }
+}
+
+function parseDateTimeToIso(dateStr, timeStr) {
+  if (!dateStr) return new Date().toISOString();
+  if (!timeStr) return new Date(dateStr + "T00:00:00").toISOString();
+  const parts = timeStr.split(":").map(Number);
+  const d = new Date(dateStr + "T00:00:00");
+  d.setHours(parts[0] || 0, parts[1] || 0, 0, 0);
+  return d.toISOString();
+}
+
+function openEditSessionModal(sessionId) {
+  const s = state.sessions.find((x) => x.id === sessionId);
+  if (!s) return toast("Session not found");
+  const emp = state.officers.find((o) => o.id === s.userId);
+  const empName = emp ? emp.name : (s.userId || "Employee");
+  const empId = emp && emp.empId ? emp.empId : "";
+  const inTime = fmtTime24(s.checkInAt);
+  const outTime = fmtTime24(s.checkOutAt);
+
+  openModal(`✏️ Edit Attendance — ${empName} (${empId})`, `
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="field">
+          <label>Attendance Date</label>
+          <div class="input-box"><input id="es-date" type="date" value="${s.date}" /></div>
+        </div>
+        <div class="field">
+          <label>Activity</label>
+          <div class="input-box">
+            <select id="es-activity">
+              ${["General", "Shift", "Meeting", "Site Visit", "Overtime", "WFH"].map((a) => `<option value="${a}" ${s.activity === a ? "selected" : ""}>${a}</option>`).join("")}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="field">
+          <label>Check-In Time</label>
+          <div class="input-box"><input id="es-in-time" type="time" value="${inTime}" /></div>
+        </div>
+        <div class="field">
+          <label>Check-Out Time (Optional)</label>
+          <div class="input-box"><input id="es-out-time" type="time" value="${outTime}" /></div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="field">
+          <label>Check-In Method</label>
+          <div class="input-box">
+            <select id="es-method">
+              ${["GPS", "Selfie", "QR Code", "Manual", "No GPS"].map((m) => `<option value="${m}" ${s.method === m ? "selected" : ""}>${m}</option>`).join("")}
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>Distance / Office Location Status</label>
+          <div class="input-box">
+            <select id="es-location-status">
+              <option value="in-office" ${!s.outOfRadius ? "selected" : ""}>🟢 Mark In Office (Reset distance to 0m)</option>
+              <option value="keep-outside" ${s.outOfRadius ? "selected" : ""}>🟠 Outside Office (${s.distance || 0}m)</option>
+              <option value="no-gps">⚪ Clear GPS (No GPS stamp)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:16px;align-items:center;background:#f8fafc;padding:10px 12px;border-radius:8px;border:1px solid #e2e8f0;">
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
+          <input id="es-late" type="checkbox" ${s.isLate ? "checked" : ""} />
+          Mark as Late arrival
+        </label>
+        ${s.selfie ? `
+          <button type="button" class="btn-sm btn-outline" style="margin-left:auto;" onclick="openPhotoModal('${s.selfie}', '${empName.replace(/'/g, "\\'")}')">
+            📷 View Selfie
+          </button>
+        ` : ""}
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;">
+        <button type="button" class="btn-outline btn-sm" style="color:var(--danger);border-color:#fca5a5;" onclick="adminDeleteSession('${s.id}')">
+          🗑️ Delete Entry
+        </button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn-outline btn-sm" onclick="closeModal()">Cancel</button>
+          <button type="button" class="btn-primary btn-sm" onclick="saveEditedSession('${s.id}')">💾 Save Changes</button>
+        </div>
+      </div>
+    </div>
+  `);
+}
+
+async function saveEditedSession(sessionId) {
+  const s = state.sessions.find((x) => x.id === sessionId);
+  if (!s) return toast("Session not found");
+
+  const newDate = document.getElementById("es-date").value || s.date;
+  const inTime = document.getElementById("es-in-time").value;
+  const outTime = document.getElementById("es-out-time").value;
+  const activity = document.getElementById("es-activity").value;
+  const method = document.getElementById("es-method").value;
+  const locStatus = document.getElementById("es-location-status").value;
+  const isLate = document.getElementById("es-late").checked;
+
+  s.date = newDate;
+  s.activity = activity;
+  s.method = method;
+  s.isLate = isLate;
+
+  if (inTime) {
+    s.checkInAt = parseDateTimeToIso(newDate, inTime);
+  }
+  if (outTime) {
+    s.checkOutAt = parseDateTimeToIso(newDate, outTime);
+  } else if (outTime === "") {
+    s.checkOutAt = null;
+  }
+
+  if (locStatus === "in-office") {
+    s.distance = 0;
+    s.outOfRadius = false;
+    // Set coordinates to office location if coordinates were out of range
+    if (state.company && state.company.officeLat) {
+      s.lat = state.company.officeLat;
+      s.lng = state.company.officeLng;
+    }
+  } else if (locStatus === "no-gps") {
+    s.lat = null;
+    s.lng = null;
+    s.distance = 0;
+    s.outOfRadius = false;
+    s.method = "No GPS";
+  } else if (locStatus === "keep-outside") {
+    s.outOfRadius = true;
+    if (!s.distance || s.distance === 0) s.distance = 900;
+  }
+
+  saveState();
+  closeModal();
+  renderAll();
+
+  if (state.mode === "cloud") {
+    try {
+      await supabaseFetch(`/rest/v1/attendance_sessions?id=eq.${sessionId}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          date: s.date,
+          activity: s.activity,
+          method: s.method,
+          is_late: s.isLate,
+          check_in_at: s.checkInAt,
+          check_out_at: s.checkOutAt,
+          distance_meters: s.distance,
+          out_of_radius: s.outOfRadius,
+          lat: s.lat,
+          lng: s.lng
+        })
+      });
+    } catch (e) {
+      console.warn("Cloud session update notice:", e);
+    }
+  }
+
+  toast("Session updated successfully!");
+}
+
+function openEditEmployeeModal(uid) {
+  const o = state.officers.find((x) => x.id === uid);
+  if (!o) return toast("Employee not found");
+
+  openModal(`✏️ Edit Employee — ${o.name}`, `
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="field">
+          <label>Employee ID</label>
+          <div class="input-box"><input id="ee-empid" type="text" value="${o.empId || ""}" ${o.empId === "ADMIN" ? "readonly" : ""} /></div>
+        </div>
+        <div class="field">
+          <label>Full Name</label>
+          <div class="input-box"><input id="ee-name" type="text" value="${o.name || ""}" /></div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="field">
+          <label>Email</label>
+          <div class="input-box"><input id="ee-email" type="email" value="${o.email || ""}" /></div>
+        </div>
+        <div class="field">
+          <label>Phone Number</label>
+          <div class="input-box"><input id="ee-phone" type="tel" value="${o.phone || ""}" /></div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="field">
+          <label>Designation</label>
+          <div class="input-box"><input id="ee-desig" type="text" value="${o.designation || "Officer"}" /></div>
+        </div>
+        <div class="field">
+          <label>Role</label>
+          <div class="input-box">
+            <select id="ee-role" ${o.empId === "ADMIN" ? "disabled" : ""}>
+              <option value="officer" ${o.role === "officer" ? "selected" : ""}>Employee (Officer)</option>
+              <option value="admin" ${o.role === "admin" ? "selected" : ""}>Admin</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="field">
+          <label>Blood Group</label>
+          <div class="input-box"><input id="ee-blood" type="text" value="${o.blood || "O+"}" /></div>
+        </div>
+        <div class="field">
+          <label>Password</label>
+          <div class="input-box"><input id="ee-pass" type="text" value="${o.pass || "12345678"}" /></div>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;">
+        ${o.empId !== "ADMIN" ? `
+          <button type="button" class="btn-outline btn-sm" style="color:var(--danger);border-color:#fca5a5;" onclick="adminDeleteEmployee('${uid}')">
+            🗑️ Delete Employee
+          </button>
+        ` : `<div></div>`}
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn-outline btn-sm" onclick="closeModal()">Cancel</button>
+          <button type="button" class="btn-primary btn-sm" onclick="saveEditedEmployee('${uid}')">💾 Save Details</button>
+        </div>
+      </div>
+    </div>
+  `);
+}
+
+async function saveEditedEmployee(uid) {
+  const o = state.officers.find((x) => x.id === uid);
+  if (!o) return toast("Employee not found");
+
+  const name = document.getElementById("ee-name").value.trim();
+  const email = document.getElementById("ee-email").value.trim().toLowerCase();
+  const phone = document.getElementById("ee-phone").value.trim();
+  const desig = document.getElementById("ee-desig").value.trim();
+  const blood = document.getElementById("ee-blood").value.trim();
+  const pass = document.getElementById("ee-pass").value.trim();
+  const roleEl = document.getElementById("ee-role");
+  const role = roleEl ? roleEl.value : o.role;
+  const empIdEl = document.getElementById("ee-empid");
+  const empId = empIdEl ? empIdEl.value.trim().toUpperCase() : o.empId;
+
+  if (!name || !email) return toast("Name and email are required");
+
+  o.name = name;
+  o.email = email;
+  o.phone = phone;
+  o.designation = desig;
+  o.blood = blood;
+  if (pass) o.pass = pass;
+  if (empId) o.empId = empId;
+  if (role) o.role = role;
+
+  if (state.sessionUser && state.sessionUser.id === uid) {
+    state.sessionUser.name = name;
+    state.sessionUser.email = email;
+    state.sessionUser.phone = phone;
+    state.sessionUser.designation = desig;
+  }
+
+  saveState();
+  closeModal();
+  renderAll();
+
+  if (state.mode === "cloud") {
+    try {
+      await supabaseFetch(`/rest/v1/profiles?id=eq.${uid}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          full_name: name,
+          email: email,
+          phone: phone,
+          designation: desig,
+          blood_group: blood,
+          role: role,
+          employee_code: empId
+        })
+      });
+    } catch (e) {
+      console.warn("Cloud employee update notice:", e);
+    }
+  }
+
+  toast("Employee updated successfully!");
+}
+
+async function adminDeleteEmployee(uid) {
+  const o = state.officers.find((x) => x.id === uid);
+  if (!o) return toast("Employee not found");
+  if (o.empId === "ADMIN" || (o.role === "admin" && state.officers.filter((x) => x.role === "admin").length <= 1)) {
+    return toast("Cannot delete the primary Administrator account!");
+  }
+
+  if (!confirm(`Are you sure you want to delete employee "${o.name}" (${o.empId})? All their sessions will remain in history.`)) return;
+
+  state.officers = state.officers.filter((x) => x.id !== uid);
+  saveState();
+  closeModal();
+  renderAll();
+
+  if (state.mode === "cloud") {
+    try {
+      await supabaseFetch(`/rest/v1/profiles?id=eq.${uid}`, { method: "DELETE" });
+    } catch (e) {
+      console.warn("Cloud delete employee notice:", e);
+    }
+  }
+
+  toast(`Employee "${o.name}" deleted`);
+}
+
+function adminEditLeaveStatus(leaveId, newStatus) {
+  const l = state.leaves.find((x) => x.id === leaveId);
+  if (!l) return;
+  l.status = newStatus;
   saveState();
   renderAll();
-  toast("Session deleted");
+  if (state.mode === "cloud") {
+    supabaseFetch(`/rest/v1/leaves?id=eq.${leaveId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: newStatus })
+    }).catch((e) => console.warn("Cloud leave notice:", e));
+  }
+  toast(`Leave marked as ${newStatus}`);
+}
+
+function adminDeleteLeave(leaveId) {
+  if (!confirm("Are you sure you want to delete this leave record?")) return;
+  state.leaves = state.leaves.filter((x) => x.id !== leaveId);
+  saveState();
+  renderAll();
+  if (state.mode === "cloud") {
+    supabaseFetch(`/rest/v1/leaves?id=eq.${leaveId}`, { method: "DELETE" }).catch((e) => console.warn("Cloud delete leave notice:", e));
+  }
+  toast("Leave record deleted");
+}
+
+function openEditBranchModal(bid) {
+  const b = (state.branches || []).find((x) => x.id === bid);
+  if (!b) return toast("Location not found");
+
+  openModal(`✏️ Edit Location — ${b.name}`, `
+    <div class="field"><label>Branch / Site Name</label><div class="input-box"><input id="ebr-name" type="text" value="${b.name}" /></div></div>
+    <div class="field"><label>Address</label><div class="input-box"><input id="ebr-addr" type="text" value="${b.address || ""}" /></div></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+      <div class="field"><label>Latitude</label><div class="input-box"><input id="ebr-lat" type="number" step="any" value="${b.lat}" /></div></div>
+      <div class="field"><label>Longitude</label><div class="input-box"><input id="ebr-lng" type="number" step="any" value="${b.lng}" /></div></div>
+    </div>
+    <div class="field"><label>Geofence Radius (meters)</label><div class="input-box"><input id="ebr-rad" type="number" value="${b.radius}" /></div></div>
+    <div class="field"><label><input id="ebr-selfie" type="checkbox" ${b.selfie ? "checked" : ""} /> Require Selfie for check-in</label></div>
+    <div style="display:flex;justify-content:space-between;margin-top:14px;">
+      <button class="btn-outline btn-sm" style="color:var(--danger);" onclick="deleteBranch('${b.id}')">🗑️ Delete Location</button>
+      <div style="display:flex;gap:8px;">
+        <button class="btn-outline btn-sm" onclick="closeModal()">Cancel</button>
+        <button class="btn-primary btn-sm" onclick="saveEditedBranch('${b.id}')">Save Changes</button>
+      </div>
+    </div>
+  `);
+}
+
+function saveEditedBranch(bid) {
+  const b = (state.branches || []).find((x) => x.id === bid);
+  if (!b) return;
+  b.name = document.getElementById("ebr-name").value.trim() || b.name;
+  b.address = document.getElementById("ebr-addr").value.trim();
+  b.lat = Number(document.getElementById("ebr-lat").value || b.lat);
+  b.lng = Number(document.getElementById("ebr-lng").value || b.lng);
+  b.radius = Number(document.getElementById("ebr-rad").value || b.radius);
+  b.selfie = document.getElementById("ebr-selfie").checked;
+
+  saveState();
+  closeModal();
+  renderAll();
+  toast("Location updated!");
+}
+
+function openAddHolidayModal() {
+  openModal("➕ Add Public Holiday", `
+    <div class="field"><label>Holiday Name</label><div class="input-box"><input id="nh-name" type="text" placeholder="e.g. Independence Day" /></div></div>
+    <div class="field"><label>Holiday Date</label><div class="input-box"><input id="nh-date" type="date" value="${todayStr()}" /></div></div>
+    <button class="btn-primary" onclick="submitAddHoliday()">Save Holiday</button>
+  `);
+}
+
+function submitAddHoliday() {
+  const name = document.getElementById("nh-name").value.trim();
+  const date = document.getElementById("nh-date").value;
+  if (!name || !date) return toast("Enter name and date");
+  if (!state.holidays) state.holidays = [];
+  state.holidays.push({ name, date });
+  state.holidays.sort((a, b) => a.date.localeCompare(b.date));
+  saveState();
+  closeModal();
+  renderAll();
+  toast("Holiday added!");
+}
+
+function openEditHolidayModal(idx) {
+  const h = state.holidays[idx];
+  if (!h) return;
+  openModal("✏️ Edit Holiday", `
+    <div class="field"><label>Holiday Name</label><div class="input-box"><input id="eh-name" type="text" value="${h.name}" /></div></div>
+    <div class="field"><label>Holiday Date</label><div class="input-box"><input id="eh-date" type="date" value="${h.date}" /></div></div>
+    <div style="display:flex;justify-content:space-between;margin-top:14px;">
+      <button class="btn-outline btn-sm" style="color:var(--danger);" onclick="deleteHoliday(${idx})">🗑️ Delete</button>
+      <div style="display:flex;gap:8px;">
+        <button class="btn-outline btn-sm" onclick="closeModal()">Cancel</button>
+        <button class="btn-primary btn-sm" onclick="saveEditedHoliday(${idx})">Save Changes</button>
+      </div>
+    </div>
+  `);
+}
+
+function saveEditedHoliday(idx) {
+  const h = state.holidays[idx];
+  if (!h) return;
+  const name = document.getElementById("eh-name").value.trim();
+  const date = document.getElementById("eh-date").value;
+  if (!name || !date) return toast("Enter name and date");
+  h.name = name;
+  h.date = date;
+  state.holidays.sort((a, b) => a.date.localeCompare(b.date));
+  saveState();
+  closeModal();
+  renderAll();
+  toast("Holiday updated!");
+}
+
+function deleteHoliday(idx) {
+  if (!confirm("Are you sure you want to delete this holiday?")) return;
+  state.holidays.splice(idx, 1);
+  saveState();
+  closeModal();
+  renderAll();
+  toast("Holiday removed");
+}
+
+function adminDeleteWfh(id) {
+  if (!confirm("Delete this WFH request?")) return;
+  state.wfhRequests = (state.wfhRequests || []).filter((w) => w.id !== id);
+  saveState();
+  renderAll();
+  toast("WFH request deleted");
+}
+
+function adminEditWfhStatus(id, status) {
+  const w = (state.wfhRequests || []).find((x) => x.id === id);
+  if (w) w.status = status;
+  saveState();
+  renderAll();
+  toast(`WFH marked as ${status}`);
+}
+
+function adminDeleteJoinRequest(id) {
+  if (!confirm("Delete this join request?")) return;
+  state.joinRequests = (state.joinRequests || []).filter((j) => j.id !== id);
+  saveState();
+  renderAll();
+  toast("Join request removed");
 }
 
 async function toggleEmployeeLocationMust(uid) {
@@ -1481,7 +1987,6 @@ function openRotatingQrDisplay() {
     tmr.textContent = `Next refresh in ${sec}s`;
   }, 1000);
 }
-
 /* Exports */
 function exportCsvRows(filename, rows) {
   const csv = rows.map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
@@ -1681,7 +2186,7 @@ function renderDesktopAdmin() {
       </div>
       <div class="d-card">
         <table class="d-table">
-          <thead><tr><th>Employee ID</th><th>Name</th><th>Status Today</th><th>Check-In</th><th>Method</th><th>Location</th></tr></thead>
+          <thead><tr><th>Employee ID</th><th>Name</th><th>Selfie</th><th>Status Today</th><th>Check-In</th><th>Method</th><th>Location</th><th>Actions</th></tr></thead>
           <tbody>
             ${empOnly.map((o) => {
               const s = todaySess.find((x) => x.userId === o.id);
@@ -1689,6 +2194,11 @@ function renderDesktopAdmin() {
               return `<tr>
                 <td><span class="pill pill-orange">${o.empId || "ID"}</span></td>
                 <td><strong>${o.name}</strong><div style="font-size:11.5px;color:var(--muted);">${o.phone || ""}</div></td>
+                <td>
+                  ${s && s.selfie ? `
+                    <img src="${s.selfie}" style="width:34px;height:34px;border-radius:50%;object-fit:cover;cursor:pointer;border:2px solid #002677;vertical-align:middle;" onclick="openPhotoModal('${s.selfie}', '${o.name.replace(/'/g, "\\'")}')" title="Click to view full photo" />
+                  ` : (s ? `<span class="pill pill-gray" style="font-size:10px;">No Photo</span>` : "—")}
+                </td>
                 <td>${badge}</td>
                 <td>${s ? fmtTime(s.checkInAt) : "—"}</td>
                 <td>${s ? s.method : "—"}</td>
@@ -1697,6 +2207,14 @@ function renderDesktopAdmin() {
                     ${s.outOfRadius ? `<span class="pill pill-orange">Outside (${s.distance || 0}m)</span>` : `<span class="pill pill-green">Within Office</span>`}
                     ${(s.lat != null && s.lng != null) ? `<button class="btn-sm btn-outline" style="padding:2px 6px;font-size:11px;margin-left:4px;" onclick="openLocationMapModal('${s.id}')">📍 Map</button>` : ""}
                   ` : "—"}
+                </td>
+                <td>
+                  ${s ? `
+                    <div style="display:flex;gap:4px;">
+                      <button class="icon-chip" onclick="openEditSessionModal('${s.id}')" title="Edit Session">✏️</button>
+                      <button class="icon-chip" style="color:var(--danger);" onclick="adminDeleteSession('${s.id}')" title="Delete Session">🗑️</button>
+                    </div>
+                  ` : `<button class="icon-chip" onclick="openManualAttendanceModal('${o.id}')" title="Mark Attendance">+ Attendance</button>`}
                 </td>
               </tr>`;
             }).join("")}
@@ -1709,7 +2227,7 @@ function renderDesktopAdmin() {
     bodyEl.innerHTML = `
       <div class="d-card">
         <table class="d-table">
-          <thead><tr><th>ID</th><th>Name</th><th>Email</th><th>Phone</th><th>Location Must</th><th>Device Lock</th><th>Action</th></tr></thead>
+          <thead><tr><th>ID</th><th>Name</th><th>Email</th><th>Phone</th><th>Role &amp; Designation</th><th>Location Must</th><th>Device Lock</th><th>Actions</th></tr></thead>
           <tbody>
             ${state.officers.map((o) => {
               const locOn = o.locRequired !== false;
@@ -1718,11 +2236,16 @@ function renderDesktopAdmin() {
               <td><strong>${o.name}</strong></td>
               <td>${o.email}</td>
               <td>${o.phone || "—"}</td>
+              <td>${o.designation || "Officer"} <span class="pill pill-gray" style="font-size:10px;">${o.role}</span></td>
               <td><button class="icon-chip" style="color:${locOn ? "var(--green)" : "var(--muted)"};" onclick="toggleEmployeeLocationMust('${o.id}')">${locOn ? "📍 Must (ON)" : "📍 Optional (OFF)"}</button></td>
               <td>${o.deviceId ? `<span class="pill pill-green">Locked</span>` : `<span class="pill pill-gray">Unlocked</span>`}</td>
               <td>
-                <button class="icon-chip" onclick="openEditQuotaModal('${o.id}')">Quotas</button>
-                ${o.deviceId ? `<button class="icon-chip" onclick="resetDeviceLock('${o.id}')">Reset</button>` : ""}
+                <div style="display:flex;gap:4px;">
+                  <button class="icon-chip" onclick="openEditEmployeeModal('${o.id}')" title="Edit Employee">✏️</button>
+                  <button class="icon-chip" onclick="openEditQuotaModal('${o.id}')" title="Leave Quotas">Quotas</button>
+                  ${o.deviceId ? `<button class="icon-chip" onclick="resetDeviceLock('${o.id}')">Reset</button>` : ""}
+                  ${o.empId !== "ADMIN" ? `<button class="icon-chip" style="color:var(--danger);" onclick="adminDeleteEmployee('${o.id}')" title="Delete Employee">🗑️</button>` : ""}
+                </div>
               </td>
             </tr>`;
             }).join("")}
@@ -1735,18 +2258,21 @@ function renderDesktopAdmin() {
     bodyEl.innerHTML = `
       <div class="d-card">
         <table class="d-table">
-          <thead><tr><th>Date</th><th>Employee</th><th>Activity</th><th>Check In</th><th>Check Out</th><th>Method</th><th>Selfie</th><th>Location / Map</th></tr></thead>
+          <thead><tr><th>Date</th><th>Employee</th><th>Activity</th><th>Check In</th><th>Check Out</th><th>Method</th><th>Selfie</th><th>Location / Map</th><th>Actions</th></tr></thead>
           <tbody>
-            ${state.sessions.length === 0 ? `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:28px;">No attendance sessions recorded yet.</td></tr>` : state.sessions.slice(0, 100).map((s) => {
+            ${state.sessions.length === 0 ? `<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:28px;">No attendance sessions recorded yet.</td></tr>` : state.sessions.slice(0, 100).map((s) => {
               const emp = state.officers.find((o) => o.id === s.userId);
+              const empName = emp ? emp.name : (s.userId || "Employee");
               return `<tr>
                 <td>${s.date}</td>
-                <td><strong>${emp ? emp.name : s.userId}</strong> <span class="pill pill-gray">${emp && emp.empId ? emp.empId : ""}</span></td>
+                <td><strong>${empName}</strong> <span class="pill pill-gray">${emp && emp.empId ? emp.empId : ""}</span></td>
                 <td>${s.activity}</td>
                 <td>${fmtTime(s.checkInAt)} ${s.isLate ? `<span class="pill pill-red">Late</span>` : ""}</td>
                 <td>${s.checkOutAt ? fmtTime(s.checkOutAt) : `<span class="pill pill-green">Active</span> <button class="icon-chip" onclick="adminForceCheckOut('${s.id}')">Check Out</button>`}</td>
                 <td>${s.method}</td>
-                <td>${s.selfie ? `<img class="thumb" src="${s.selfie}" />` : "—"}</td>
+                <td>
+                  ${s.selfie ? `<img class="thumb" src="${s.selfie}" style="cursor:pointer;" onclick="openPhotoModal('${s.selfie}', '${empName.replace(/'/g, "\\'")}')" title="Click to view full photo" />` : `<span class="pill pill-gray" style="font-size:10px;">No Photo</span>`}
+                </td>
                 <td>
                   ${(s.lat != null && s.lng != null) ? `
                     <button class="btn-sm btn-outline" style="padding:3px 7px;font-size:11px;display:inline-flex;align-items:center;gap:3px;" onclick="openLocationMapModal('${s.id}')">📍 View Map</button>
@@ -1755,7 +2281,12 @@ function renderDesktopAdmin() {
                       ${s.outOfRadius ? `<span class="pill pill-orange">${s.distance || 0}m away</span>` : `<span class="pill pill-green">Office (${s.distance || 0}m)</span>`}
                     </div>
                   ` : (s.distance ? `<span class="pill pill-gray">${s.distance}m</span>` : `<span style="color:var(--muted);font-size:11px;">No GPS</span>`)}
-                  <button class="icon-chip" style="color:var(--danger);margin-left:4px;" onclick="adminDeleteSession('${s.id}')" title="Delete">🗑️</button>
+                </td>
+                <td>
+                  <div style="display:flex;gap:4px;">
+                    <button class="icon-chip" onclick="openEditSessionModal('${s.id}')" title="Edit Session">✏️</button>
+                    <button class="icon-chip" style="color:var(--danger);" onclick="adminDeleteSession('${s.id}')" title="Delete Session">🗑️</button>
+                  </div>
                 </td>
               </tr>`;
             }).join("")}
@@ -1807,9 +2338,12 @@ function renderDesktopAdmin() {
             return `
               <div style="padding:10px 12px;border:1px ${hasGps ? "solid #e2e8f0" : "dashed #cbd5e1"};border-radius:10px;margin-bottom:10px;background:${hasGps ? "#fff" : "#f8fafc"};">
                 <div style="display:flex;justify-content:space-between;align-items:flex-start;">
-                  <div>
-                    <strong style="font-size:13px;color:#1e293b;">${name}</strong>
-                    <span class="pill pill-orange" style="margin-left:4px;font-size:10px;">${empId}</span>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    ${s.selfie ? `<img src="${s.selfie}" style="width:32px;height:32px;border-radius:50%;object-fit:cover;cursor:pointer;border:2px solid #002677;" onclick="openPhotoModal('${s.selfie}', '${name.replace(/'/g, "\\'")}')" title="Click to view full photo" />` : ""}
+                    <div>
+                      <strong style="font-size:13px;color:#1e293b;">${name}</strong>
+                      <span class="pill pill-orange" style="margin-left:4px;font-size:10px;">${empId}</span>
+                    </div>
                   </div>
                   <span class="pill ${hasGps ? (isOut ? "pill-orange" : "pill-green") : "pill-gray"}" style="font-size:10px;">
                     ${hasGps ? (isOut ? `${s.distance || 0}m away` : "In Office") : "No GPS"}
@@ -1822,13 +2356,19 @@ function renderDesktopAdmin() {
                   <div style="font-size:11px;color:#475569;margin-top:2px;">
                     📍 ${Number(s.lat).toFixed(5)}, ${Number(s.lng).toFixed(5)}
                   </div>
-                  <div style="margin-top:8px;display:flex;gap:6px;">
+                  <div style="margin-top:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                     <button class="btn-sm btn-outline" style="padding:3px 8px;font-size:11px;" onclick="zoomDesktopMapTo(${s.lat}, ${s.lng}, '${name.replace(/'/g, "\\'")}', '${fmtTime(s.checkInAt)}')">🎯 Focus Pin</button>
                     <a href="https://www.google.com/maps?q=${s.lat},${s.lng}" target="_blank" class="btn-sm btn-primary" style="padding:3px 8px;font-size:11px;text-decoration:none;display:inline-flex;align-items:center;">Google Maps ↗</a>
+                    <button class="icon-chip" onclick="openEditSessionModal('${s.id}')" title="Edit Session">✏️</button>
+                    <button class="icon-chip" style="color:var(--danger);" onclick="adminDeleteSession('${s.id}')" title="Delete Session">🗑️</button>
                   </div>
                 ` : `
                   <div style="font-size:11px;color:#64748b;margin-top:4px;font-style:italic;">
                     ⚠️ Checked in without GPS location
+                  </div>
+                  <div style="margin-top:6px;display:flex;gap:6px;">
+                    <button class="icon-chip" onclick="openEditSessionModal('${s.id}')" title="Edit Session">✏️ Edit</button>
+                    <button class="icon-chip" style="color:var(--danger);" onclick="adminDeleteSession('${s.id}')" title="Delete Session">🗑️ Delete</button>
                   </div>
                 `}
               </div>
@@ -1843,12 +2383,12 @@ function renderDesktopAdmin() {
     }, 120);
   } else if (desktopSection === "leaves" || desktopSection === "approvals") {
     titleEl.textContent = desktopSection === "approvals" ? "Approvals" : "Leaves";
-    actEl.innerHTML = "";
+    actEl.innerHTML = `<button class="btn-primary btn-sm" onclick="openApplyLeave()">+ New Leave Request</button>`;
     const list = desktopSection === "approvals" ? pendingLeaves : state.leaves;
     bodyEl.innerHTML = `
       <div class="d-card">
         <table class="d-table">
-          <thead><tr><th>Employee</th><th>Type</th><th>From</th><th>To</th><th>Reason</th><th>Status</th><th>Action</th></tr></thead>
+          <thead><tr><th>Employee</th><th>Type</th><th>From</th><th>To</th><th>Reason</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody>
             ${list.length === 0 ? `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:28px;">No leave requests found.</td></tr>` : list.map((l) => {
               const emp = state.officers.find((o) => o.id === l.userId);
@@ -1859,7 +2399,21 @@ function renderDesktopAdmin() {
                 <td>${l.end}</td>
                 <td>${l.reason}</td>
                 <td><span class="pill ${l.status === "approved" ? "pill-green" : l.status === "rejected" ? "pill-red" : "pill-orange"}">${l.status}</span></td>
-                <td>${l.status === "pending" ? `<button class="icon-chip" style="color:var(--green);" onclick="reviewLeave('${l.id}','approved')">Approve</button> <button class="icon-chip" style="color:var(--danger);" onclick="reviewLeave('${l.id}','rejected')">Reject</button>` : "—"}</td>
+                <td>
+                  <div style="display:flex;gap:4px;align-items:center;">
+                    ${l.status === "pending" ? `
+                      <button class="icon-chip" style="color:var(--green);" onclick="reviewLeave('${l.id}','approved')" title="Approve">Approve</button>
+                      <button class="icon-chip" style="color:var(--danger);" onclick="reviewLeave('${l.id}','rejected')" title="Reject">Reject</button>
+                    ` : `
+                      <select onchange="adminEditLeaveStatus('${l.id}', this.value)" style="padding:2px 6px;font-size:11px;border-radius:6px;border:1px solid var(--border);">
+                        <option value="approved" ${l.status === "approved" ? "selected" : ""}>Approved</option>
+                        <option value="rejected" ${l.status === "rejected" ? "selected" : ""}>Rejected</option>
+                        <option value="pending" ${l.status === "pending" ? "selected" : ""}>Pending</option>
+                      </select>
+                    `}
+                    <button class="icon-chip" style="color:var(--danger);" onclick="adminDeleteLeave('${l.id}')" title="Delete Leave">🗑️</button>
+                  </div>
+                </td>
               </tr>`;
             }).join("")}
           </tbody>
@@ -1910,7 +2464,7 @@ function renderDesktopAdmin() {
       </div>
       <div class="d-card">
         <table class="d-table">
-          <thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>Status</th><th>Submitted</th><th>Action</th></tr></thead>
+          <thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>Status</th><th>Submitted</th><th>Actions</th></tr></thead>
           <tbody>
             ${list.length === 0 ? `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:28px;">No join requests in "${filter}".</td></tr>` : list.map((j) => `<tr>
               <td><strong>${j.name}</strong></td>
@@ -1918,7 +2472,12 @@ function renderDesktopAdmin() {
               <td>${j.phone || "—"}</td>
               <td><span class="pill ${j.status === "approved" ? "pill-green" : j.status === "rejected" ? "pill-red" : "pill-orange"}">${j.status}</span></td>
               <td>${j.date}</td>
-              <td>${j.status === "pending" ? `<button class="icon-chip" style="color:var(--green);" onclick="reviewJoinRequest('${j.id}','approved')">Approve</button> <button class="icon-chip" style="color:var(--danger);" onclick="reviewJoinRequest('${j.id}','rejected')">Reject</button>` : "—"}</td>
+              <td>
+                <div style="display:flex;gap:4px;align-items:center;">
+                  ${j.status === "pending" ? `<button class="icon-chip" style="color:var(--green);" onclick="reviewJoinRequest('${j.id}','approved')">Approve</button> <button class="icon-chip" style="color:var(--danger);" onclick="reviewJoinRequest('${j.id}','rejected')">Reject</button>` : ""}
+                  <button class="icon-chip" style="color:var(--danger);" onclick="adminDeleteJoinRequest('${j.id}')" title="Delete Request">🗑️</button>
+                </div>
+              </td>
             </tr>`).join("")}
           </tbody>
         </table>
@@ -1930,14 +2489,28 @@ function renderDesktopAdmin() {
     bodyEl.innerHTML = `
       <div class="d-card">
         <table class="d-table">
-          <thead><tr><th>Employee</th><th>Date</th><th>Reason</th><th>Status</th><th>Action</th></tr></thead>
+          <thead><tr><th>Employee</th><th>Date</th><th>Reason</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody>
             ${list.length === 0 ? `<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:28px;">No Work-From-Home requests yet.</td></tr>` : list.map((w) => `<tr>
               <td><strong>${w.name}</strong></td>
               <td>${w.date}</td>
               <td>${w.reason}</td>
               <td><span class="pill ${w.status === "approved" ? "pill-green" : w.status === "rejected" ? "pill-red" : "pill-orange"}">${w.status}</span></td>
-              <td>${w.status === "pending" ? `<button class="icon-chip" style="color:var(--green);" onclick="reviewWfh('${w.id}','approved')">Approve</button> <button class="icon-chip" style="color:var(--danger);" onclick="reviewWfh('${w.id}','rejected')">Reject</button>` : "—"}</td>
+              <td>
+                <div style="display:flex;gap:4px;align-items:center;">
+                  ${w.status === "pending" ? `
+                    <button class="icon-chip" style="color:var(--green);" onclick="reviewWfh('${w.id}','approved')">Approve</button>
+                    <button class="icon-chip" style="color:var(--danger);" onclick="reviewWfh('${w.id}','rejected')">Reject</button>
+                  ` : `
+                    <select onchange="adminEditWfhStatus('${w.id}', this.value)" style="padding:2px 6px;font-size:11px;border-radius:6px;border:1px solid var(--border);">
+                      <option value="approved" ${w.status === "approved" ? "selected" : ""}>Approved</option>
+                      <option value="rejected" ${w.status === "rejected" ? "selected" : ""}>Rejected</option>
+                      <option value="pending" ${w.status === "pending" ? "selected" : ""}>Pending</option>
+                    </select>
+                  `}
+                  <button class="icon-chip" style="color:var(--danger);" onclick="adminDeleteWfh('${w.id}')" title="Delete">🗑️</button>
+                </div>
+              </td>
             </tr>`).join("")}
           </tbody>
         </table>
@@ -1973,7 +2546,7 @@ function renderDesktopAdmin() {
     bodyEl.innerHTML = `
       <div class="d-card">
         <table class="d-table">
-          <thead><tr><th>Branch Name</th><th>Address</th><th>Coordinates</th><th>Radius</th><th>Selfie</th><th>Action</th></tr></thead>
+          <thead><tr><th>Branch Name</th><th>Address</th><th>Coordinates</th><th>Radius</th><th>Selfie</th><th>Actions</th></tr></thead>
           <tbody>
             ${branches.map((b) => `<tr>
               <td><strong>${b.name}</strong></td>
@@ -1981,7 +2554,12 @@ function renderDesktopAdmin() {
               <td>${Number(b.lat).toFixed(4)}, ${Number(b.lng).toFixed(4)}</td>
               <td>${b.radius}m</td>
               <td>${b.selfie ? `<span class="pill pill-green">Required</span>` : `<span class="pill pill-gray">Optional</span>`}</td>
-              <td><button class="icon-chip" style="color:var(--danger);" onclick="deleteBranch('${b.id}')">Delete</button></td>
+              <td>
+                <div style="display:flex;gap:4px;">
+                  <button class="icon-chip" onclick="openEditBranchModal('${b.id}')" title="Edit Location">✏️</button>
+                  <button class="icon-chip" style="color:var(--danger);" onclick="deleteBranch('${b.id}')" title="Delete Location">🗑️</button>
+                </div>
+              </td>
             </tr>`).join("")}
           </tbody>
         </table>
@@ -2011,13 +2589,22 @@ function renderDesktopAdmin() {
       </div>`;
   } else if (desktopSection === "holidays") {
     titleEl.textContent = "Holidays";
-    actEl.innerHTML = "";
+    actEl.innerHTML = `<button class="btn-primary btn-sm" onclick="openAddHolidayModal()">+ Add Holiday</button>`;
     bodyEl.innerHTML = `
       <div class="d-card">
         <table class="d-table">
-          <thead><tr><th>Holiday Name</th><th>Date</th></tr></thead>
+          <thead><tr><th>Holiday Name</th><th>Date</th><th>Actions</th></tr></thead>
           <tbody>
-            ${state.holidays.map((h) => `<tr><td><strong>${h.name}</strong></td><td>${h.date}</td></tr>`).join("")}
+            ${state.holidays.length === 0 ? `<tr><td colspan="3" style="text-align:center;color:var(--muted);padding:24px;">No holidays listed.</td></tr>` : state.holidays.map((h, idx) => `<tr>
+              <td><strong>${h.name}</strong></td>
+              <td>${h.date}</td>
+              <td>
+                <div style="display:flex;gap:4px;">
+                  <button class="icon-chip" onclick="openEditHolidayModal(${idx})" title="Edit Holiday">✏️</button>
+                  <button class="icon-chip" style="color:var(--danger);" onclick="deleteHoliday(${idx})" title="Delete Holiday">🗑️</button>
+                </div>
+              </td>
+            </tr>`).join("")}
           </tbody>
         </table>
       </div>`;
@@ -2339,249 +2926,6 @@ async function submitManualAttendance() {
   renderAll();
   toast("Manual attendance marked!");
 }
-
-async function adminForceCheckOut(sessionId) {
-  const s = state.sessions.find((x) => x.id === sessionId);
-  if (!s) return;
-  const nowIso = new Date().toISOString();
-  s.checkOutAt = nowIso;
-  if (state.mode === "cloud") {
-    try {
-      await supabaseFetch(`/rest/v1/attendance_sessions?id=eq.${sessionId}`, {
-        method: "PATCH",
-        body: JSON.stringify({ check_out_at: nowIso })
-      });
-    } catch (e) {
-      return toast(e.message);
-    }
-  }
-  saveState();
-  renderAll();
-  toast("Checked out by Admin!");
-}
-
-async function adminDeleteSession(sessionId) {
-  state.sessions = state.sessions.filter((s) => s.id !== sessionId);
-  if (state.mode === "cloud") {
-    try {
-      await supabaseFetch(`/rest/v1/attendance_sessions?id=eq.${sessionId}`, { method: "DELETE" });
-    } catch (e) {
-      return toast(e.message);
-    }
-  }
-  saveState();
-  renderAll();
-  toast("Session deleted");
-}
-
-async function toggleEmployeeLocationMust(uid) {
-  const o = state.officers.find((x) => x.id === uid);
-  if (!o) return;
-  o.locRequired = o.locRequired === false ? true : false;
-  if (state.sessionUser && state.sessionUser.id === uid) {
-    state.sessionUser.locRequired = o.locRequired;
-  }
-  if (state.mode === "cloud") {
-    try {
-      await supabaseFetch(`/rest/v1/profiles?id=eq.${uid}`, {
-        method: "PATCH",
-        body: JSON.stringify({ loc_required: o.locRequired })
-      });
-    } catch (e) {
-      return toast("Cloud update failed: " + e.message);
-    }
-  }
-  saveState();
-  renderAll();
-  toast(`${o.name}: Location Must is now ${o.locRequired ? "ON" : "OFF"}`);
-}
-
-function openEditQuotaModal(uid) {
-  const o = state.officers.find((x) => x.id === uid);
-  if (!o) return;
-  openModal(`Edit Leave Quotas — ${o.name}`, `
-    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
-      <div class="field"><label>CL</label><div class="input-box"><input id="eq-cl" type="number" value="${o.cl}" /></div></div>
-      <div class="field"><label>SL</label><div class="input-box"><input id="eq-sl" type="number" value="${o.sl}" /></div></div>
-      <div class="field"><label>PL</label><div class="input-box"><input id="eq-pl" type="number" value="${o.pl}" /></div></div>
-    </div>
-    <button class="btn-primary" onclick="saveEmployeeQuotas('${uid}')">Save Quotas</button>
-  `);
-}
-
-async function saveEmployeeQuotas(uid) {
-  const cl = Number(document.getElementById("eq-cl").value || 0);
-  const sl = Number(document.getElementById("eq-sl").value || 0);
-  const pl = Number(document.getElementById("eq-pl").value || 0);
-  const o = state.officers.find((x) => x.id === uid);
-  if (o) { o.cl = cl; o.sl = sl; o.pl = pl; }
-  if (state.mode === "cloud") {
-    await supabaseFetch(`/rest/v1/profiles?id=eq.${uid}`, { method: "PATCH", body: JSON.stringify({ cl_balance: cl, sl_balance: sl, pl_balance: pl }) });
-  }
-  saveState();
-  closeModal();
-  renderAll();
-  toast("Leave quotas updated!");
-}
-
-function openAddBranchModal() {
-  openModal("Add Branch / Location", `
-    <div class="field"><label>Branch Name</label><div class="input-box"><input id="br-name" type="text" placeholder="Branch / Site Name" /></div></div>
-    <div class="field"><label>Address</label><div class="input-box"><input id="br-addr" type="text" placeholder="Address" /></div></div>
-    <div class="field"><label>Geofence Radius (m)</label><div class="input-box"><input id="br-rad" type="number" value="150" /></div></div>
-    <div class="field"><label><input id="br-selfie" type="checkbox" /> Require Selfie</label></div>
-    <button class="btn-primary" onclick="addBranch()">Save Location (Using Current GPS)</button>
-  `);
-}
-
-async function addBranch() {
-  const name = document.getElementById("br-name").value.trim() || "New Site";
-  const address = document.getElementById("br-addr").value.trim();
-  const radius = Number(document.getElementById("br-rad").value || 150);
-  const selfie = document.getElementById("br-selfie").checked;
-  const loc = await getLocation();
-  const lat = loc ? loc.lat : state.company.officeLat;
-  const lng = loc ? loc.lng : state.company.officeLng;
-  if (!state.branches) state.branches = [];
-  state.branches.push({ id: "br-" + Date.now(), name, address, lat, lng, radius, selfie });
-  saveState();
-  closeModal();
-  renderAll();
-  toast("Location added!");
-}
-
-function deleteBranch(id) {
-  state.branches = (state.branches || []).filter((b) => b.id !== id);
-  saveState();
-  renderAll();
-  toast("Location removed");
-}
-
-function copyJoinLink() {
-  const msg = `Join Dreamline Production Attendance App:\nhttps://dreamline-production-app.netlify.app/\n\nOpen in Chrome -> Menu (⋮) -> Install App. Sign in with your Employee ID (e.g. DLP-A001) or Email.`;
-  navigator.clipboard.writeText(msg).then(() => toast("Invite message copied!")).catch(() => toast("Copy: https://dreamline-production-app.netlify.app/"));
-}
-
-function renderReportTab(tab) {
-  const slot = document.getElementById("d-report-slot");
-  if (!slot) return;
-  const empOnly = state.officers.filter((o) => o.role !== "admin");
-  if (tab === "daily") {
-    const dt = todayStr();
-    const rows = state.sessions.filter((s) => s.date === dt);
-    slot.innerHTML = `<div class="d-card"><table class="d-table"><thead><tr><th>Date</th><th>Employee</th><th>In</th><th>Out</th><th>Method</th><th>Status</th></tr></thead><tbody>${rows.length === 0 ? `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:24px;">No entries for ${dt}</td></tr>` : rows.map((s) => { const e = state.officers.find((o) => o.id === s.userId); return `<tr><td>${s.date}</td><td><strong>${e ? e.name : s.userId}</strong></td><td>${fmtTime(s.checkInAt)}</td><td>${s.checkOutAt ? fmtTime(s.checkOutAt) : "Active"}</td><td>${s.method}</td><td>${s.isLate ? "Late" : "Present"}</td></tr>`; }).join("")}</tbody></table></div>`;
-  } else if (tab === "monthly") {
-    slot.innerHTML = `<div class="d-card"><table class="d-table"><thead><tr><th>Employee ID</th><th>Name</th><th>Present Days</th><th>Late Marks</th><th>CL / SL / PL</th></tr></thead><tbody>${empOnly.map((o) => { const myS = state.sessions.filter((s) => s.userId === o.id); return `<tr><td><span class="pill pill-orange">${o.empId}</span></td><td><strong>${o.name}</strong></td><td>${new Set(myS.map((s) => s.date)).size}</td><td>${myS.filter((s) => s.isLate).length}</td><td>${o.cl} / ${o.sl} / ${o.pl}</td></tr>`; }).join("")}</tbody></table></div>`;
-  } else if (tab === "employee") {
-    const opts = empOnly.map((o) => `<option value="${o.id}">${o.empId} — ${o.name}</option>`).join("");
-    slot.innerHTML = `<div class="field" style="max-width:320px;"><label>Select Employee</label><div class="input-box"><select id="rep-emp-sel" onchange="renderEmpReportBody()">${opts}</select></div></div><div id="rep-emp-body"></div>`;
-    renderEmpReportBody();
-  }
-}
-
-function renderEmpReportBody() {
-  const sel = document.getElementById("rep-emp-sel");
-  const body = document.getElementById("rep-emp-body");
-  if (!sel || !body) return;
-  const uid = sel.value;
-  const myS = state.sessions.filter((s) => s.userId === uid);
-  body.innerHTML = `<div class="d-card"><table class="d-table"><thead><tr><th>Date</th><th>Activity</th><th>In</th><th>Out</th><th>Method</th></tr></thead><tbody>${myS.length === 0 ? `<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:20px;">No records</td></tr>` : myS.map((s) => `<tr><td>${s.date}</td><td>${s.activity}</td><td>${fmtTime(s.checkInAt)}</td><td>${s.checkOutAt ? fmtTime(s.checkOutAt) : "Active"}</td><td>${s.method}</td></tr>`).join("")}</tbody></table></div>`;
-}
-
-/* Join Requests, WFH, Departments, Rotating QR */
-function openJoinRequestModal() {
-  openModal("Request to Join Dreamline Production", `
-    <div class="field"><label>Full Name <span class="req">*</span></label><div class="input-box"><input id="jr-name" type="text" placeholder="Your Full Name" /></div></div>
-    <div class="field"><label>Email <span class="req">*</span></label><div class="input-box"><input id="jr-email" type="email" placeholder="you@gmail.com" /></div></div>
-    <div class="field"><label>Phone <span class="req">*</span></label><div class="input-box"><input id="jr-phone" type="tel" placeholder="+91 98..." /></div></div>
-    <button class="btn-primary" onclick="submitJoinRequest()">Submit Join Request</button>
-  `);
-}
-
-function submitJoinRequest() {
-  const name = document.getElementById("jr-name").value.trim();
-  const email = document.getElementById("jr-email").value.trim().toLowerCase();
-  const phone = document.getElementById("jr-phone").value.trim();
-  if (!name || !email) return toast("Enter name and email");
-  if (!state.joinRequests) state.joinRequests = [];
-  state.joinRequests.unshift({ id: "jr-" + Date.now(), name, email, phone, status: "pending", date: todayStr() });
-  saveState();
-  closeModal();
-  toast("Join request sent to Admin!");
-}
-
-function reviewJoinRequest(id, status) {
-  const j = (state.joinRequests || []).find((x) => x.id === id);
-  if (!j) return;
-  j.status = status;
-  if (status === "approved") {
-    const nextNum = String(state.officers.length + 1).padStart(3, "0");
-    state.officers.push({ id: "emp-" + Date.now(), empId: `DLP-A${nextNum}`, name: j.name, email: j.email, phone: j.phone, blood: "O+", pass: "12345678", role: "officer", designation: "Employee", deviceId: null, cl: 12, sl: 7, pl: 15 });
-  }
-  saveState();
-  renderAll();
-  toast(`Join request ${status}`);
-}
-
-function reviewWfh(id, status) {
-  const w = (state.wfhRequests || []).find((x) => x.id === id);
-  if (w) w.status = status;
-  saveState();
-  renderAll();
-  toast(`WFH ${status}`);
-}
-
-function addDept() {
-  const v = document.getElementById("new-dept").value.trim();
-  if (!v) return;
-  if (!state.departments) state.departments = [];
-  state.departments.push(v);
-  saveState();
-  renderDesktopAdmin();
-}
-function removeDept(v) {
-  state.departments = (state.departments || []).filter((d) => d !== v);
-  saveState();
-  renderDesktopAdmin();
-}
-function addDesig() {
-  const v = document.getElementById("new-desig").value.trim();
-  if (!v) return;
-  if (!state.designations) state.designations = [];
-  state.designations.push(v);
-  saveState();
-  renderDesktopAdmin();
-}
-function removeDesig(v) {
-  state.designations = (state.designations || []).filter((d) => d !== v);
-  saveState();
-  renderDesktopAdmin();
-}
-
-function openRotatingQrDisplay() {
-  let sec = 15;
-  const genCode = () => `${state.company.qrCode}-${Math.floor(Date.now() / 15000).toString(36).toUpperCase()}`;
-  openModal("Live Rotating Office QR (Anti-Proxy)", `
-    <div style="text-align:center;padding:12px;">
-      <div style="font-size:13px;color:var(--muted);margin-bottom:10px;">Refreshes every 15 seconds so screenshots cannot be shared remotely.</div>
-      <div id="rot-qr-box" style="display:inline-block;padding:18px 26px;border:3px solid #002677;border-radius:14px;background:#f8fafc;font-family:monospace;font-size:22px;font-weight:800;color:#002677;letter-spacing:1.5px;">${genCode()}</div>
-      <div id="rot-qr-timer" style="margin-top:10px;font-size:13px;font-weight:700;color:#059669;">Next refresh in 15s</div>
-    </div>
-  `);
-  clearInterval(window.__rotQrTimer);
-  window.__rotQrTimer = setInterval(() => {
-    const box = document.getElementById("rot-qr-box");
-    const tmr = document.getElementById("rot-qr-timer");
-    if (!box || !tmr) return clearInterval(window.__rotQrTimer);
-    sec--;
-    if (sec <= 0) {
-      sec = 15;
-      box.textContent = genCode();
-    }
-    tmr.textContent = `Next refresh in ${sec}s`;
-  }, 1000);
-}
-
 /* GPS & Map Helpers */
 function openLocationMapModal(sessionId) {
   const s = state.sessions.find((x) => x.id === sessionId);

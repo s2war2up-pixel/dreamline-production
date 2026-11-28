@@ -652,6 +652,12 @@ html, body {
   border-radius: 8px;
   object-fit: cover;
   border: 1px solid var(--border);
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.thumb:hover {
+  transform: scale(1.08);
+  box-shadow: 0 2px 8px rgba(0, 38, 119, 0.25);
 }
 
 /* Digital Employee ID Card */
