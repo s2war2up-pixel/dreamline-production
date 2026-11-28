@@ -142,12 +142,22 @@ function getLocation() {
           pendingLocationResolve = null;
           resolve(null);
         }
-      }, 2500);
+      }, 5000);
     } else if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }),
-        () => resolve(null),
-        { enableHighAccuracy: false, maximumAge: 60000, timeout: 2500 }
+        (err) => {
+          console.warn("Geolocation initial attempt error:", err);
+          navigator.geolocation.getCurrentPosition(
+            (p2) => resolve({ lat: p2.coords.latitude, lng: p2.coords.longitude, acc: p2.coords.accuracy }),
+            (err2) => {
+              console.warn("Geolocation retry failed:", err2);
+              resolve(null);
+            },
+            { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
+          );
+        },
+        { enableHighAccuracy: true, timeout: 6000, maximumAge: 30000 }
       );
     } else {
       resolve(null);
@@ -448,7 +458,9 @@ async function syncCloudData() {
     state.sessions = sess.map((s) => ({
       id: s.id, userId: s.user_id, date: s.session_date, activity: s.activity_type,
       checkInAt: s.check_in_at, checkOutAt: s.check_out_at, distance: s.distance_meters,
-      outOfRadius: s.out_of_radius, isLate: s.is_late, method: s.check_in_method, selfie: s.selfie_data
+      outOfRadius: s.out_of_radius, isLate: s.is_late, method: s.check_in_method, selfie: s.selfie_data,
+      lat: s.check_in_lat != null ? Number(s.check_in_lat) : null,
+      lng: s.check_in_lng != null ? Number(s.check_in_lng) : null
     }));
     state.leaves = lvs.map((l) => ({
       id: l.id, userId: l.user_id, type: l.leave_type, start: l.start_date,
@@ -592,18 +604,13 @@ async function handleCheckIn(activity = "Work", method = "GPS") {
 
   toast("Fetching GPS location...");
   const loc = await getLocation();
-  const mustLoc = state.sessionUser.locRequired !== false;
-  if (mustLoc && !loc) {
-    return toast("📍 GPS Location is required! Turn on Location & allow permission.");
-  }
   let distance = 0;
   let outOfRadius = false;
-  if (loc) {
+  if (loc && loc.lat != null && loc.lng != null) {
     distance = Math.round(haversineMeters(loc.lat, loc.lng, state.company.officeLat, state.company.officeLng));
     outOfRadius = distance > state.company.radiusMeters;
-  }
-  if (mustLoc && outOfRadius) {
-    return toast(`📍 Outside office radius (${distance}m > ${state.company.radiusMeters}m). Check-in blocked!`);
+  } else {
+    toast("⚠️ GPS location not detected. Checking in...");
   }
 
   const now = new Date();
@@ -659,7 +666,7 @@ async function handleCheckIn(activity = "Work", method = "GPS") {
   state.sessions.unshift(newSession);
   saveState();
   renderHome();
-  toast(outOfRadius ? `Checked in (${distance}m outside radius)` : "Checked in successfully!");
+  toast(loc ? `Checked in successfully! 📍 GPS Captured (${distance}m from office)` : "Checked in successfully!");
 }
 
 async function handleCheckOut() {
@@ -809,7 +816,10 @@ function renderHistory() {
           <div style="font-size:12px;color:var(--muted);">${fmtTime(s.checkInAt)} — ${s.checkOutAt ? fmtTime(s.checkOutAt) : "Active"} (${s.method})</div>
         </div>
       </div>
-      <span class="pill ${s.outOfRadius ? "pill-red" : "pill-green"}">${s.outOfRadius ? "Outside" : "OK"}</span>
+      <div style="display:flex;align-items:center;gap:6px;">
+        ${(s.lat != null && s.lng != null) ? `<button class="icon-chip" onclick="openLocationMapModal('${s.id}')" title="View Location on Map">📍 Map</button>` : ""}
+        <span class="pill ${s.outOfRadius ? "pill-red" : "pill-green"}">${s.outOfRadius ? "Outside" : "OK"}</span>
+      </div>
     </div>
   `).join("");
 }
@@ -897,6 +907,9 @@ function renderAdmin() {
     const statusPill = todaySes
       ? (todaySes.checkOutAt ? `<span class="pill pill-gray">Out</span>` : `<span class="pill pill-green">Working</span>`)
       : `<span class="pill pill-red">Absent</span>`;
+    const mapChip = (todaySes && todaySes.lat != null && todaySes.lng != null)
+      ? `<button class="icon-chip" onclick="openLocationMapModal('${todaySes.id}')" title="View Check-In Location on Map">📍 Map</button>`
+      : "";
     return `
       <div class="session-card">
         <div>
@@ -904,6 +917,7 @@ function renderAdmin() {
           <div style="font-size:11px;color:var(--muted);">${o.phone || ""} • ${o.deviceId ? "🔒 Locked" : "🔓 Unlocked"}</div>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
+          ${mapChip}
           ${statusPill}
           ${o.deviceId ? `<button class="icon-chip" onclick="resetDeviceLock('${o.id}')">Reset</button>` : ""}
         </div>
@@ -1459,14 +1473,25 @@ function saveCloudConfig() {
   toast(isCloudConfigured() ? "Cloud mode enabled!" : "Using Demo mode");
 }
 
-function openModal(title, html) {
+function openModal(title, html, isLg) {
   document.getElementById("modal-title").textContent = title;
   document.getElementById("modal-body").innerHTML = html;
+  const sheet = document.querySelector(".modal-sheet");
+  if (sheet) {
+    if (isLg) sheet.classList.add("modal-lg");
+    else sheet.classList.remove("modal-lg");
+  }
   document.getElementById("modal").classList.remove("hidden");
 }
 
 function closeModal() {
   document.getElementById("modal").classList.add("hidden");
+  const sheet = document.querySelector(".modal-sheet");
+  if (sheet) sheet.classList.remove("modal-lg");
+  if (window.__activeMap) {
+    try { window.__activeMap.remove(); } catch (_) {}
+    window.__activeMap = null;
+  }
 }
 
 function renderAll() {
@@ -1540,7 +1565,12 @@ function renderDesktopAdmin() {
                 <td>${badge}</td>
                 <td>${s ? fmtTime(s.checkInAt) : "—"}</td>
                 <td>${s ? s.method : "—"}</td>
-                <td>${s ? (s.outOfRadius ? `<span class="pill pill-red">Outside (${s.distance || 0}m)</span>` : `<span class="pill pill-green">Within Office</span>`) : "—"}</td>
+                <td>
+                  ${s ? `
+                    ${s.outOfRadius ? `<span class="pill pill-orange">Outside (${s.distance || 0}m)</span>` : `<span class="pill pill-green">Within Office</span>`}
+                    ${(s.lat != null && s.lng != null) ? `<button class="btn-sm btn-outline" style="padding:2px 6px;font-size:11px;margin-left:4px;" onclick="openLocationMapModal('${s.id}')">📍 Map</button>` : ""}
+                  ` : "—"}
+                </td>
               </tr>`;
             }).join("")}
           </tbody>
@@ -1578,7 +1608,7 @@ function renderDesktopAdmin() {
     bodyEl.innerHTML = `
       <div class="d-card">
         <table class="d-table">
-          <thead><tr><th>Date</th><th>Employee</th><th>Activity</th><th>Check In</th><th>Check Out</th><th>Method</th><th>Selfie</th><th>Geofence</th></tr></thead>
+          <thead><tr><th>Date</th><th>Employee</th><th>Activity</th><th>Check In</th><th>Check Out</th><th>Method</th><th>Selfie</th><th>Location / Map</th></tr></thead>
           <tbody>
             ${state.sessions.length === 0 ? `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:28px;">No attendance sessions recorded yet.</td></tr>` : state.sessions.slice(0, 100).map((s) => {
               const emp = state.officers.find((o) => o.id === s.userId);
@@ -1590,12 +1620,92 @@ function renderDesktopAdmin() {
                 <td>${s.checkOutAt ? fmtTime(s.checkOutAt) : `<span class="pill pill-green">Active</span> <button class="icon-chip" onclick="adminForceCheckOut('${s.id}')">Check Out</button>`}</td>
                 <td>${s.method}</td>
                 <td>${s.selfie ? `<img class="thumb" src="${s.selfie}" />` : "—"}</td>
-                <td>${s.outOfRadius ? `<span class="pill pill-red">Outside (${s.distance || 0}m)</span>` : `<span class="pill pill-green">OK (${s.distance || 0}m)</span>`} <button class="icon-chip" style="color:var(--danger);" onclick="adminDeleteSession('${s.id}')" title="Delete">🗑️</button></td>
+                <td>
+                  ${(s.lat != null && s.lng != null) ? `
+                    <button class="btn-sm btn-outline" style="padding:3px 7px;font-size:11px;display:inline-flex;align-items:center;gap:3px;" onclick="openLocationMapModal('${s.id}')">📍 View Map</button>
+                    <a href="https://www.google.com/maps?q=${s.lat},${s.lng}" target="_blank" title="Open Google Maps" style="margin-left:3px;text-decoration:none;font-size:13px;">↗</a>
+                    <div style="font-size:10.5px;color:var(--muted);margin-top:2px;">
+                      ${s.outOfRadius ? `<span class="pill pill-orange">${s.distance || 0}m away</span>` : `<span class="pill pill-green">Office (${s.distance || 0}m)</span>`}
+                    </div>
+                  ` : (s.distance ? `<span class="pill pill-gray">${s.distance}m</span>` : `<span style="color:var(--muted);font-size:11px;">No GPS</span>`)}
+                  <button class="icon-chip" style="color:var(--danger);margin-left:4px;" onclick="adminDeleteSession('${s.id}')" title="Delete">🗑️</button>
+                </td>
               </tr>`;
             }).join("")}
           </tbody>
         </table>
       </div>`;
+  } else if (desktopSection === "gpsmap") {
+    titleEl.textContent = "Live GPS Attendance Map";
+    const curDate = window.__gpsMapSelectedDate || todayStr();
+    actEl.innerHTML = `
+      <div style="display:flex;gap:8px;align-items:center;">
+        <input type="date" id="gps-date-filter" value="${curDate}" onchange="window.__gpsMapSelectedDate=this.value;renderDesktopAdmin();" style="padding:6px 10px;border:1px solid var(--border);border-radius:8px;font-size:12.5px;" />
+        <button class="btn-outline btn-sm" onclick="refreshCloudNow()">🔄 Refresh</button>
+      </div>`;
+
+    const sessForDate = state.sessions.filter((s) => s.date === curDate && s.lat != null && s.lng != null && !isNaN(s.lat) && !isNaN(s.lng));
+
+    bodyEl.innerHTML = `
+      <div style="display:grid;grid-template-columns: 2fr 1fr;gap:16px;">
+        <div class="d-card" style="padding:16px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+            <div style="font-size:14px;font-weight:700;color:#002677;">
+              🗺️ Locations Map (${sessForDate.length} logged check-in${sessForDate.length === 1 ? "" : "s"})
+            </div>
+            <div style="display:flex;gap:12px;font-size:12px;">
+              <span>🟢 <small>In Office</small></span>
+              <span>🟠 <small>Outside/Remote</small></span>
+              <span>🏢 <small>HQ Office</small></span>
+            </div>
+          </div>
+          <div id="desktop-gps-map" style="width:100%;height:520px;border-radius:12px;background:#e5e7eb;overflow:hidden;border:1px solid #cbd5e1;position:relative;"></div>
+        </div>
+
+        <div class="d-card" style="padding:16px;max-height:580px;overflow-y:auto;">
+          <div style="font-size:14px;font-weight:700;color:#002677;margin-bottom:12px;">
+            👥 Employees (${curDate})
+          </div>
+          ${sessForDate.length === 0 ? `
+            <div style="text-align:center;color:var(--muted);padding:30px 10px;font-size:13px;">
+              No GPS check-ins recorded for this date.
+            </div>
+          ` : sessForDate.map((s) => {
+            const emp = state.officers.find((o) => o.id === s.userId);
+            const name = emp ? emp.name : (s.userId || "Employee");
+            const empId = emp && emp.empId ? emp.empId : "";
+            const isOut = s.outOfRadius;
+            return `
+              <div style="padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px;margin-bottom:10px;background:#fff;">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;">
+                  <div>
+                    <strong style="font-size:13px;color:#1e293b;">${name}</strong>
+                    <span class="pill pill-orange" style="margin-left:4px;font-size:10px;">${empId}</span>
+                  </div>
+                  <span class="pill ${isOut ? "pill-orange" : "pill-green"}" style="font-size:10px;">
+                    ${isOut ? `${s.distance || 0}m away` : "In Office"}
+                  </span>
+                </div>
+                <div style="font-size:11.5px;color:var(--muted);margin-top:4px;">
+                  🕒 ${fmtTime(s.checkInAt)} • ${s.activity}
+                </div>
+                <div style="font-size:11px;color:#475569;margin-top:2px;">
+                  📍 ${Number(s.lat).toFixed(5)}, ${Number(s.lng).toFixed(5)}
+                </div>
+                <div style="margin-top:8px;display:flex;gap:6px;">
+                  <button class="btn-sm btn-outline" style="padding:3px 8px;font-size:11px;" onclick="zoomDesktopMapTo(${s.lat}, ${s.lng}, '${name.replace(/'/g, "\\'")}', '${fmtTime(s.checkInAt)}')">🎯 Focus Pin</button>
+                  <a href="https://www.google.com/maps?q=${s.lat},${s.lng}" target="_blank" class="btn-sm btn-primary" style="padding:3px 8px;font-size:11px;text-decoration:none;display:inline-flex;align-items:center;">Google Maps ↗</a>
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+    `;
+
+    setTimeout(() => {
+      initDesktopGpsMap(sessForDate);
+    }, 120);
   } else if (desktopSection === "leaves" || desktopSection === "approvals") {
     titleEl.textContent = desktopSection === "approvals" ? "Approvals" : "Leaves";
     actEl.innerHTML = "";
@@ -2335,6 +2445,278 @@ function openRotatingQrDisplay() {
     }
     tmr.textContent = `Next refresh in ${sec}s`;
   }, 1000);
+}
+
+/* GPS & Map Helpers */
+function openLocationMapModal(sessionId) {
+  const s = state.sessions.find((x) => x.id === sessionId);
+  if (!s) return toast("Session not found");
+  const emp = state.officers.find((o) => o.id === s.userId);
+  const empName = emp ? emp.name : (s.userId || "Employee");
+  const empId = emp && emp.empId ? emp.empId : "";
+  const hasGps = s.lat != null && s.lng != null && !isNaN(s.lat) && !isNaN(s.lng);
+
+  if (!hasGps) {
+    openModal(`📍 GPS Location — ${empName}`, `
+      <div style="text-align:center;padding:24px 12px;">
+        <div style="font-size:36px;margin-bottom:10px;">📍❓</div>
+        <h3 style="margin:0 0 8px;">No GPS Stamp Captured</h3>
+        <p style="color:var(--muted);font-size:13px;margin:0 0 16px;">This check-in was recorded without GPS coordinates (or location was off on device).</p>
+        <div style="background:#f8fafc;padding:12px;border-radius:10px;text-align:left;font-size:13px;line-height:1.6;">
+          <div><strong>Employee:</strong> ${empName} (${empId})</div>
+          <div><strong>Date &amp; Time:</strong> ${s.date} at ${fmtTime(s.checkInAt)}</div>
+          <div><strong>Method:</strong> ${s.method || "Standard"}</div>
+        </div>
+      </div>
+    `);
+    return;
+  }
+
+  const lat = Number(s.lat);
+  const lng = Number(s.lng);
+  const gmapsUrl = `https://www.google.com/maps?q=${lat},${lng}`;
+  const distText = s.distance ? `${s.distance} meters away from office` : "Exact location";
+  const statusBadge = s.outOfRadius
+    ? `<span class="pill pill-orange">Outside Office Radius (${s.distance || 0}m)</span>`
+    : `<span class="pill pill-green">Within Office Radius (${s.distance || 0}m)</span>`;
+
+  openModal(`📍 Login Location — ${empName}`, `
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;background:#f8fafc;padding:12px 14px;border-radius:10px;border:1px solid #e2e8f0;">
+        <div>
+          <div style="font-size:15px;font-weight:700;color:#002677;">
+            ${empName} <span class="pill pill-orange" style="margin-left:4px;">${empId}</span>
+          </div>
+          <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">
+            🕒 Check-in: <strong>${s.date} at ${fmtTime(s.checkInAt)}</strong> • ${statusBadge}
+          </div>
+          <div style="font-size:12px;color:#334155;margin-top:4px;">
+            📌 <strong>GPS Stamp:</strong> ${lat.toFixed(6)}, ${lng.toFixed(6)} (${distText})
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <a href="${gmapsUrl}" target="_blank" class="btn-primary btn-sm" style="text-decoration:none;display:inline-flex;align-items:center;gap:4px;">
+            🗺️ Google Maps ↗
+          </a>
+        </div>
+      </div>
+
+      <div id="session-map-view" style="width:100%;height:350px;border-radius:12px;background:#e5e7eb;overflow:hidden;border:1px solid #cbd5e1;position:relative;"></div>
+
+      <div style="font-size:11.5px;color:var(--muted);display:flex;justify-content:space-between;align-items:center;">
+        <span>Tip: You can zoom and drag the map to inspect nearby landmarks.</span>
+        <button class="btn-outline btn-sm" onclick="closeModal()">Close</button>
+      </div>
+    </div>
+  `, true);
+
+  setTimeout(() => {
+    initSessionMap(lat, lng, empName, s);
+  }, 100);
+}
+
+function initSessionMap(lat, lng, empName, s) {
+  const container = document.getElementById("session-map-view");
+  if (!container) return;
+  if (typeof L === "undefined") {
+    container.innerHTML = `
+      <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;text-align:center;padding:20px;">
+        <p style="font-size:14px;font-weight:600;margin-bottom:10px;">Location Coordinates: ${lat.toFixed(6)}, ${lng.toFixed(6)}</p>
+        <a href="https://www.google.com/maps?q=${lat},${lng}" target="_blank" class="btn-primary btn-sm">Open in Google Maps</a>
+      </div>`;
+    return;
+  }
+
+  try {
+    if (window.__activeMap) {
+      window.__activeMap.remove();
+      window.__activeMap = null;
+    }
+    const map = L.map("session-map-view").setView([lat, lng], 16);
+    window.__activeMap = map;
+
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: '© <a href="https://www.openstreetmap.org/">OpenStreetMap</a>'
+    }).addTo(map);
+
+    const empMarker = L.marker([lat, lng]).addTo(map);
+    empMarker.bindPopup(`
+      <div style="font-family:sans-serif;font-size:12px;">
+        <b style="color:#002677;">${empName}</b><br/>
+        Check-in: ${fmtTime(s.checkInAt)}<br/>
+        GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)}<br/>
+        ${s.distance ? `Distance: ${s.distance}m from office` : ""}
+      </div>
+    `).openPopup();
+
+    if (state.company.officeLat && state.company.officeLng) {
+      const oLat = Number(state.company.officeLat);
+      const oLng = Number(state.company.officeLng);
+      const officeMarker = L.circleMarker([oLat, oLng], {
+        radius: 8,
+        fillColor: "#002677",
+        color: "#fff",
+        weight: 2,
+        opacity: 1,
+        fillOpacity: 0.9
+      }).addTo(map);
+      officeMarker.bindPopup(`<b>${state.company.name || "Office HQ"}</b><br>Radius: ${state.company.radiusMeters}m`);
+
+      L.circle([oLat, oLng], {
+        radius: state.company.radiusMeters || 150,
+        color: "#2563eb",
+        fillColor: "#3b82f6",
+        fillOpacity: 0.15,
+        weight: 1
+      }).addTo(map);
+
+      L.polyline([[lat, lng], [oLat, oLng]], {
+        color: "#e11d48",
+        weight: 2,
+        dashArray: "6, 6"
+      }).addTo(map);
+
+      const bounds = L.latLngBounds([[lat, lng], [oLat, oLng]]);
+      map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 });
+    }
+  } catch (err) {
+    console.warn("Session map init error:", err);
+  }
+}
+
+function initDesktopGpsMap(sessions) {
+  initDesktopGpsMapCustom("desktop-gps-map", sessions);
+}
+
+function initDesktopGpsMapCustom(containerId, sessions) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  if (typeof L === "undefined") {
+    container.innerHTML = `<div style="text-align:center;padding:40px;color:var(--muted);">Loading Map Library...</div>`;
+    return;
+  }
+
+  try {
+    if (window.__desktopMap && containerId === "desktop-gps-map") {
+      window.__desktopMap.remove();
+      window.__desktopMap = null;
+    }
+
+    const defaultLat = state.company.officeLat || 22.4872;
+    const defaultLng = state.company.officeLng || 88.3428;
+    const map = L.map(containerId).setView([defaultLat, defaultLng], 13);
+    if (containerId === "desktop-gps-map") window.__desktopMap = map;
+    else window.__activeMap = map;
+
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: '© <a href="https://www.openstreetmap.org/">OpenStreetMap</a>'
+    }).addTo(map);
+
+    const allPoints = [];
+
+    if (state.company.officeLat && state.company.officeLng) {
+      const oLat = Number(state.company.officeLat);
+      const oLng = Number(state.company.officeLng);
+      allPoints.push([oLat, oLng]);
+
+      const hqMarker = L.circleMarker([oLat, oLng], {
+        radius: 9,
+        fillColor: "#002677",
+        color: "#ffffff",
+        weight: 3,
+        opacity: 1,
+        fillOpacity: 1
+      }).addTo(map);
+      hqMarker.bindPopup(`
+        <div style="font-family:sans-serif;font-size:12px;">
+          <b style="color:#002677;">🏢 ${state.company.name || "Main Office"}</b><br/>
+          HQ Geofence: ${state.company.radiusMeters || 150}m
+        </div>
+      `);
+
+      L.circle([oLat, oLng], {
+        radius: state.company.radiusMeters || 150,
+        color: "#2563eb",
+        fillColor: "#3b82f6",
+        fillOpacity: 0.12,
+        weight: 1.5
+      }).addTo(map);
+    }
+
+    sessions.forEach((s) => {
+      const lat = Number(s.lat);
+      const lng = Number(s.lng);
+      allPoints.push([lat, lng]);
+
+      const emp = state.officers.find((o) => o.id === s.userId);
+      const name = emp ? emp.name : (s.userId || "Employee");
+      const empId = emp && emp.empId ? emp.empId : "";
+      const isOut = s.outOfRadius;
+
+      const marker = L.circleMarker([lat, lng], {
+        radius: 8,
+        fillColor: isOut ? "#f97316" : "#10b981",
+        color: "#ffffff",
+        weight: 2.5,
+        opacity: 1,
+        fillOpacity: 0.95
+      }).addTo(map);
+
+      marker.bindPopup(`
+        <div style="font-family:sans-serif;font-size:12.5px;min-width:160px;">
+          <div style="font-weight:700;color:#002677;">${name}</div>
+          <div style="font-size:11px;color:#64748b;">${empId} • ${fmtTime(s.checkInAt)}</div>
+          <div style="margin-top:4px;font-size:11.5px;">
+            ${isOut ? `⚠️ Outside Office (${s.distance || 0}m)` : `📍 In Office (${s.distance || 0}m)`}
+          </div>
+          <div style="margin-top:6px;">
+            <a href="https://www.google.com/maps?q=${lat},${lng}" target="_blank" style="font-size:11px;color:#2563eb;text-decoration:none;font-weight:600;">
+              Open in Google Maps ↗
+            </a>
+          </div>
+        </div>
+      `);
+    });
+
+    if (allPoints.length > 0) {
+      map.fitBounds(L.latLngBounds(allPoints), { padding: [40, 40], maxZoom: 15 });
+    }
+  } catch (err) {
+    console.warn("GPS map init error:", err);
+  }
+}
+
+function zoomDesktopMapTo(lat, lng, name, timeStr) {
+  if (!window.__desktopMap) return;
+  window.__desktopMap.setView([lat, lng], 17, { animate: true });
+  L.popup()
+    .setLatLng([lat, lng])
+    .setContent(`<div style="font-family:sans-serif;font-size:12px;"><b>${name}</b><br/>🕒 ${timeStr}</div>`)
+    .openOn(window.__desktopMap);
+}
+
+function openTodayGpsMapModal() {
+  const t = todayStr();
+  const sess = state.sessions.filter((s) => s.date === t && s.lat != null && s.lng != null && !isNaN(s.lat) && !isNaN(s.lng));
+
+  openModal(`🗺️ Today's Live GPS Map (${t})`, `
+    <div style="display:flex;flex-direction:column;gap:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--muted);">
+        <span>${sess.length} active employee location${sess.length === 1 ? "" : "s"}</span>
+        <span>🟢 In Office • 🟠 Remote</span>
+      </div>
+      <div id="mobile-live-map-view" style="width:100%;height:380px;border-radius:12px;background:#e5e7eb;overflow:hidden;border:1px solid #cbd5e1;position:relative;"></div>
+      <div style="display:flex;justify-content:flex-end;">
+        <button class="btn-outline btn-sm" onclick="closeModal()">Close</button>
+      </div>
+    </div>
+  `, true);
+
+  setTimeout(() => {
+    initDesktopGpsMapCustom("mobile-live-map-view", sess);
+  }, 120);
 }
 
 setInterval(updateClock, 10000);

@@ -8,6 +8,8 @@
   <meta name="theme-color" content="#002677" />
   <link rel="icon" type="image/png" href="logo.png" />
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 </head>
 <body>
   <div id="toast" class="toast hidden"></div>
@@ -289,6 +291,10 @@
         <div class="stat-box"><div class="stat-val" id="adm-exc">0</div><div class="stat-lbl">Exceptions</div></div>
       </div>
 
+      <div style="margin-bottom:12px;">
+        <button class="btn-primary btn-sm" style="width:100%;display:flex;align-items:center;justify-content:center;gap:6px;padding:10px 14px;font-size:13px;" onclick="openTodayGpsMapModal()">🗺️ View Live GPS Attendance Map</button>
+      </div>
+
       <div class="card">
         <div class="card-title">
           <span>Muster Roll &amp; Reports</span>
@@ -365,6 +371,7 @@
         <button class="d-nav-btn active" data-dsec="dashboard" onclick="switchDesktopSection('dashboard')"><span>📊 Dashboard</span></button>
         <button class="d-nav-btn" data-dsec="employees" onclick="switchDesktopSection('employees')"><span>👥 Employees</span></button>
         <button class="d-nav-btn" data-dsec="attendance" onclick="switchDesktopSection('attendance')"><span>🕒 Attendance</span></button>
+        <button class="d-nav-btn" data-dsec="gpsmap" onclick="switchDesktopSection('gpsmap')"><span>🗺️ Live GPS Map</span></button>
         <button class="d-nav-btn" data-dsec="leaves" onclick="switchDesktopSection('leaves')"><span>🌴 Leaves</span></button>
         <button class="d-nav-btn" data-dsec="reports" onclick="switchDesktopSection('reports')"><span>📑 Reports</span></button>
         <button class="d-nav-btn" data-dsec="approvals" onclick="switchDesktopSection('approvals')"><span>✅ Leave Approvals</span><span class="pill pill-orange" id="d-pending-badge">0</span></button>
