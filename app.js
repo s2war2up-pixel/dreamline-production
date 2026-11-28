@@ -37,17 +37,18 @@ function defaultState() {
     company: {
       name: "Dreamline Production",
       idPrefix: "DLP-A",
-      address: "Tower 2, First Floor, Tilottama Plaza, 85 Karunamoyee Ghat Rd, Haridevpur, Kolkata 700082",
+      address: "Tilottama Plaza, 85 Karunamoyee Ghat Rd, Haridevpur, Kolkata 700082",
       shiftStart: "09:30",
       graceMinutes: 15,
-      officeLat: 22.4872,
-      officeLng: 88.3428,
-      radiusMeters: 150,
+      officeLat: 22.4850486,
+      officeLng: 88.3339622,
+      radiusMeters: 200,
       requireSelfie: false,
       qrCode: "DREAMLINE-HQ-01"
     },
     branches: [
-      { id: "br-1", name: "Main Office (Tilottama Plaza)", address: "Haridevpur, Kolkata 700082", lat: 22.4872, lng: 88.3428, radius: 150, selfie: false }
+      { id: "br-1", name: "Main Office (Dreamline HQ)", address: "Tilottama Plaza, 85 Karunamoyee Ghat Rd, Kolkata", lat: 22.4850486, lng: 88.3339622, radius: 200, selfie: false },
+      { id: "br-2", name: "2nd Office (USG Building Area)", address: "USG Automobiles Building, Kolkata", lat: 22.5541925, lng: 88.364106, radius: 200, selfie: false }
     ],
     departments: ["Production", "Operations", "Field Team", "Administration"],
     designations: ["Director", "Supervisor", "Field Officer", "Coordinator", "Executive"],
@@ -81,11 +82,67 @@ function defaultState() {
 }
 
 function loadState() {
+  let s = defaultState();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) s = JSON.parse(raw);
   } catch (_) {}
-  return defaultState();
+
+  if (!s.company) s.company = defaultState().company;
+  s.company.officeLat = 22.4850486;
+  s.company.officeLng = 88.3339622;
+  if (!s.company.radiusMeters || s.company.radiusMeters < 200) s.company.radiusMeters = 200;
+
+  const defaultBranches = [
+    { id: "br-1", name: "Main Office (Dreamline HQ)", address: "Tilottama Plaza, 85 Karunamoyee Ghat Rd, Kolkata", lat: 22.4850486, lng: 88.3339622, radius: 200, selfie: false },
+    { id: "br-2", name: "2nd Office (USG Building Area)", address: "USG Automobiles Building, Kolkata", lat: 22.5541925, lng: 88.364106, radius: 200, selfie: false }
+  ];
+
+  if (!Array.isArray(s.branches) || s.branches.length === 0) {
+    s.branches = defaultBranches;
+  } else {
+    defaultBranches.forEach((defB) => {
+      const exists = s.branches.some((b) => Math.abs(Number(b.lat) - defB.lat) < 0.001 && Math.abs(Number(b.lng) - defB.lng) < 0.001);
+      if (!exists) {
+        s.branches.push(defB);
+      } else {
+        const item = s.branches.find((b) => Math.abs(Number(b.lat) - defB.lat) < 0.001 && Math.abs(Number(b.lng) - defB.lng) < 0.001);
+        if (item) {
+          item.lat = defB.lat;
+          item.lng = defB.lng;
+          item.name = defB.name;
+          item.address = defB.address;
+        }
+      }
+    });
+  }
+
+  return s;
+}
+
+function getOfficesList() {
+  const list = [];
+  if (Array.isArray(state && state.branches)) {
+    state.branches.forEach((b) => {
+      if (b.lat && b.lng) {
+        list.push({
+          id: b.id,
+          name: b.name || "Office",
+          address: b.address || "",
+          lat: Number(b.lat),
+          lng: Number(b.lng),
+          radius: Number(b.radius || (state && state.company ? state.company.radiusMeters : 200) || 200)
+        });
+      }
+    });
+  }
+  if (list.length === 0) {
+    list.push(
+      { id: "br-1", name: "Main Office (Dreamline HQ)", address: "Tilottama Plaza", lat: 22.4850486, lng: 88.3339622, radius: 200 },
+      { id: "br-2", name: "2nd Office (USG Building Area)", address: "USG Automobiles Building", lat: 22.5541925, lng: 88.364106, radius: 200 }
+    );
+  }
+  return list;
 }
 
 function saveState() {
@@ -631,14 +688,33 @@ async function handleCheckIn(activity = "Work", withGps = null) {
   let distance = 0;
   let outOfRadius = false;
   let method = "No GPS";
+  let matchedOffice = null;
 
   if (withGps === true) {
     toast("Fetching GPS location...");
     loc = await getLocation();
     if (loc && loc.lat != null && loc.lng != null) {
-      distance = Math.round(haversineMeters(loc.lat, loc.lng, state.company.officeLat, state.company.officeLng));
-      outOfRadius = distance > state.company.radiusMeters;
-      method = "GPS";
+      const offices = getOfficesList();
+      let minDistance = Infinity;
+      let inAnyOffice = false;
+      matchedOffice = offices[0];
+
+      offices.forEach((off) => {
+        const d = Math.round(haversineMeters(loc.lat, loc.lng, off.lat, off.lng));
+        const rad = off.radius || (state.company ? state.company.radiusMeters : 200) || 200;
+        if (d <= rad) {
+          inAnyOffice = true;
+          matchedOffice = off;
+        }
+        if (d < minDistance) {
+          minDistance = d;
+          if (!inAnyOffice) matchedOffice = off;
+        }
+      });
+
+      distance = minDistance;
+      outOfRadius = !inAnyOffice;
+      method = inAnyOffice ? "GPS (In Office)" : "GPS";
     } else {
       toast("⚠️ GPS unavailable or permission denied. Checked in as No GPS.");
       method = "No GPS";
@@ -703,7 +779,13 @@ async function handleCheckIn(activity = "Work", withGps = null) {
   saveState();
   renderHome();
   if (loc) {
-    toast(`Checked in successfully with GPS! 📍 (${distance}m from office)`);
+    if (!outOfRadius && matchedOffice) {
+      toast(`Checked in successfully! 📍 Within ${matchedOffice.name} (${distance}m)`);
+    } else if (matchedOffice) {
+      toast(`Checked in successfully! 📍 GPS Captured (${distance}m from ${matchedOffice.name})`);
+    } else {
+      toast(`Checked in successfully with GPS! 📍 (${distance}m)`);
+    }
   } else {
     toast("Checked in successfully! (No GPS marked)");
   }
@@ -2603,36 +2685,44 @@ function initSessionMap(lat, lng, empName, s) {
       </div>
     `).openPopup();
 
-    if (state.company.officeLat && state.company.officeLng) {
-      const oLat = Number(state.company.officeLat);
-      const oLng = Number(state.company.officeLng);
-      const officeMarker = L.circleMarker([oLat, oLng], {
+    const offices = getOfficesList();
+    const boundsPoints = [[lat, lng]];
+
+    offices.forEach((off) => {
+      boundsPoints.push([off.lat, off.lng]);
+      const officeMarker = L.circleMarker([off.lat, off.lng], {
         radius: 8,
         fillColor: "#002677",
         color: "#fff",
         weight: 2,
         opacity: 1,
-        fillOpacity: 0.9
+        fillOpacity: 0.95
       }).addTo(map);
-      officeMarker.bindPopup(`<b>${state.company.name || "Office HQ"}</b><br>Radius: ${state.company.radiusMeters}m`);
+      officeMarker.bindPopup(`<b>🏢 ${off.name}</b><br>${off.address}<br>Radius: ${off.radius}m`);
 
-      L.circle([oLat, oLng], {
-        radius: state.company.radiusMeters || 150,
+      L.circle([off.lat, off.lng], {
+        radius: off.radius,
         color: "#2563eb",
         fillColor: "#3b82f6",
-        fillOpacity: 0.15,
-        weight: 1
+        fillOpacity: 0.12,
+        weight: 1.5
       }).addTo(map);
+    });
 
-      L.polyline([[lat, lng], [oLat, oLng]], {
-        color: "#e11d48",
-        weight: 2,
-        dashArray: "6, 6"
-      }).addTo(map);
+    let nearest = offices[0];
+    let minDist = Infinity;
+    offices.forEach((off) => {
+      const d = haversineMeters(lat, lng, off.lat, off.lng);
+      if (d < minDist) { minDist = d; nearest = off; }
+    });
 
-      const bounds = L.latLngBounds([[lat, lng], [oLat, oLng]]);
-      map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 });
-    }
+    L.polyline([[lat, lng], [nearest.lat, nearest.lng]], {
+      color: "#e11d48",
+      weight: 2,
+      dashArray: "6, 6"
+    }).addTo(map);
+
+    map.fitBounds(L.latLngBounds(boundsPoints), { padding: [40, 40], maxZoom: 16 });
   } catch (err) {
     console.warn("Session map init error:", err);
   }
@@ -2656,9 +2746,9 @@ function initDesktopGpsMapCustom(containerId, sessions) {
       window.__desktopMap = null;
     }
 
-    const defaultLat = state.company.officeLat || 22.4872;
-    const defaultLng = state.company.officeLng || 88.3428;
-    const map = L.map(containerId).setView([defaultLat, defaultLng], 13);
+    const defaultLat = 22.4850486;
+    const defaultLng = 88.3339622;
+    const map = L.map(containerId).setView([defaultLat, defaultLng], 12);
     if (containerId === "desktop-gps-map") window.__desktopMap = map;
     else window.__activeMap = map;
 
@@ -2668,13 +2758,12 @@ function initDesktopGpsMapCustom(containerId, sessions) {
     }).addTo(map);
 
     const allPoints = [];
+    const offices = getOfficesList();
 
-    if (state.company.officeLat && state.company.officeLng) {
-      const oLat = Number(state.company.officeLat);
-      const oLng = Number(state.company.officeLng);
-      allPoints.push([oLat, oLng]);
+    offices.forEach((off) => {
+      allPoints.push([off.lat, off.lng]);
 
-      const hqMarker = L.circleMarker([oLat, oLng], {
+      const hqMarker = L.circleMarker([off.lat, off.lng], {
         radius: 9,
         fillColor: "#002677",
         color: "#ffffff",
@@ -2684,19 +2773,20 @@ function initDesktopGpsMapCustom(containerId, sessions) {
       }).addTo(map);
       hqMarker.bindPopup(`
         <div style="font-family:sans-serif;font-size:12px;">
-          <b style="color:#002677;">🏢 ${state.company.name || "Main Office"}</b><br/>
-          HQ Geofence: ${state.company.radiusMeters || 150}m
+          <b style="color:#002677;">🏢 ${off.name}</b><br/>
+          ${off.address ? `<span style="color:#64748b;">${off.address}</span><br/>` : ""}
+          Geofence: ${off.radius}m
         </div>
       `);
 
-      L.circle([oLat, oLng], {
-        radius: state.company.radiusMeters || 150,
+      L.circle([off.lat, off.lng], {
+        radius: off.radius,
         color: "#2563eb",
         fillColor: "#3b82f6",
         fillOpacity: 0.12,
         weight: 1.5
       }).addTo(map);
-    }
+    });
 
     sessions.forEach((s) => {
       const lat = Number(s.lat);
