@@ -586,8 +586,33 @@ function updateClock() {
   }).toLowerCase();
 }
 
+function promptGpsCheckIn(activity = "Work") {
+  openModal("📍 Location Permission", `
+    <div style="text-align:center;padding:12px 6px;">
+      <div style="font-size:42px;margin-bottom:8px;">📍</div>
+      <h3 style="margin:0 0 8px;font-size:17.5px;color:#002677;">Check In with GPS Location?</h3>
+      <p style="font-size:13.5px;color:#475569;margin:0 0 20px;line-height:1.5;">
+        Would you like to turn on GPS to share your live check-in location on the Admin map?
+      </p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+        <button class="btn-outline" style="padding:12px 8px;font-weight:700;font-size:13.5px;border-color:#94a3b8;color:#475569;" onclick="closeModal(); handleCheckIn('${activity}', false)">
+          ❌ No (No GPS)
+        </button>
+        <button class="btn-primary" style="padding:12px 8px;font-weight:700;font-size:13.5px;background:#002677;" onclick="closeModal(); handleCheckIn('${activity}', true)">
+          ✅ Yes (Turn On GPS)
+        </button>
+      </div>
+    </div>
+  `);
+}
+
 /* Attendance Actions */
-async function handleCheckIn(activity = "Work", method = "GPS") {
+async function handleCheckIn(activity = "Work", withGps = null) {
+  if (withGps === null) {
+    promptGpsCheckIn(activity);
+    return;
+  }
+
   if (state.mode === "cloud" && state.sessionUser) {
     try {
       const latest = await supabaseFetch(`/rest/v1/profiles?id=eq.${state.sessionUser.id}&select=loc_required`);
@@ -602,15 +627,26 @@ async function handleCheckIn(activity = "Work", method = "GPS") {
     if (!selfieData) return toast("Live selfie is required to check in!");
   }
 
-  toast("Fetching GPS location...");
-  const loc = await getLocation();
+  let loc = null;
   let distance = 0;
   let outOfRadius = false;
-  if (loc && loc.lat != null && loc.lng != null) {
-    distance = Math.round(haversineMeters(loc.lat, loc.lng, state.company.officeLat, state.company.officeLng));
-    outOfRadius = distance > state.company.radiusMeters;
+  let method = "No GPS";
+
+  if (withGps === true) {
+    toast("Fetching GPS location...");
+    loc = await getLocation();
+    if (loc && loc.lat != null && loc.lng != null) {
+      distance = Math.round(haversineMeters(loc.lat, loc.lng, state.company.officeLat, state.company.officeLng));
+      outOfRadius = distance > state.company.radiusMeters;
+      method = "GPS";
+    } else {
+      toast("⚠️ GPS unavailable or permission denied. Checked in as No GPS.");
+      method = "No GPS";
+    }
+  } else if (typeof withGps === "string" && withGps !== "GPS" && withGps !== "No GPS") {
+    method = withGps; // e.g. "QR"
   } else {
-    toast("⚠️ GPS location not detected. Checking in...");
+    method = "No GPS";
   }
 
   const now = new Date();
@@ -666,7 +702,11 @@ async function handleCheckIn(activity = "Work", method = "GPS") {
   state.sessions.unshift(newSession);
   saveState();
   renderHome();
-  toast(loc ? `Checked in successfully! 📍 GPS Captured (${distance}m from office)` : "Checked in successfully!");
+  if (loc) {
+    toast(`Checked in successfully with GPS! 📍 (${distance}m from office)`);
+  } else {
+    toast("Checked in successfully! (No GPS marked)");
+  }
 }
 
 async function handleCheckOut() {
@@ -692,7 +732,7 @@ async function handleCheckOut() {
 
 async function handleTakeBreak() {
   await handleCheckOut();
-  await handleCheckIn("Break", "GPS");
+  promptGpsCheckIn("Break");
 }
 
 function openActivityPicker() {
@@ -705,7 +745,7 @@ function openActivityPicker() {
 async function switchActivity(type) {
   closeModal();
   await handleCheckOut();
-  await handleCheckIn(type, "GPS");
+  promptGpsCheckIn(type);
 }
 
 function handleQrCheckIn() {
@@ -761,10 +801,15 @@ function renderHome() {
     document.getElementById("current-activity-label").textContent = active.activity;
     const geoPill = document.getElementById("geo-status-pill");
     geoPill.classList.remove("hidden", "geo-ok", "geo-warn");
-    geoPill.classList.add(active.outOfRadius ? "geo-warn" : "geo-ok");
-    geoPill.textContent = active.outOfRadius
-      ? `⚠️ Outside Radius (${active.distance || 0}m)`
-      : `📍 Within Office (${active.distance || 0}m)`;
+    if (!active.lat || !active.lng || (active.method && active.method.includes("No GPS"))) {
+      geoPill.classList.add("geo-warn");
+      geoPill.textContent = "📍 No GPS (Checked in without location)";
+    } else {
+      geoPill.classList.add(active.outOfRadius ? "geo-warn" : "geo-ok");
+      geoPill.textContent = active.outOfRadius
+        ? `⚠️ Outside Radius (${active.distance || 0}m)`
+        : `📍 Within Office (${active.distance || 0}m)`;
+    }
   } else {
     document.getElementById("geo-status-pill").classList.add("hidden");
   }
@@ -1644,14 +1689,15 @@ function renderDesktopAdmin() {
         <button class="btn-outline btn-sm" onclick="refreshCloudNow()">🔄 Refresh</button>
       </div>`;
 
-    const sessForDate = state.sessions.filter((s) => s.date === curDate && s.lat != null && s.lng != null && !isNaN(s.lat) && !isNaN(s.lng));
+    const allSessForDate = state.sessions.filter((s) => s.date === curDate);
+    const sessForDate = allSessForDate.filter((s) => s.lat != null && s.lng != null && !isNaN(s.lat) && !isNaN(s.lng));
 
     bodyEl.innerHTML = `
       <div style="display:grid;grid-template-columns: 2fr 1fr;gap:16px;">
         <div class="d-card" style="padding:16px;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
             <div style="font-size:14px;font-weight:700;color:#002677;">
-              🗺️ Locations Map (${sessForDate.length} logged check-in${sessForDate.length === 1 ? "" : "s"})
+              🗺️ Locations Map (${sessForDate.length} on map • ${allSessForDate.length - sessForDate.length} No GPS)
             </div>
             <div style="display:flex;gap:12px;font-size:12px;">
               <span>🟢 <small>In Office</small></span>
@@ -1666,36 +1712,43 @@ function renderDesktopAdmin() {
           <div style="font-size:14px;font-weight:700;color:#002677;margin-bottom:12px;">
             👥 Employees (${curDate})
           </div>
-          ${sessForDate.length === 0 ? `
+          ${allSessForDate.length === 0 ? `
             <div style="text-align:center;color:var(--muted);padding:30px 10px;font-size:13px;">
-              No GPS check-ins recorded for this date.
+              No check-ins recorded for this date.
             </div>
-          ` : sessForDate.map((s) => {
+          ` : allSessForDate.map((s) => {
             const emp = state.officers.find((o) => o.id === s.userId);
             const name = emp ? emp.name : (s.userId || "Employee");
             const empId = emp && emp.empId ? emp.empId : "";
+            const hasGps = s.lat != null && s.lng != null && !isNaN(s.lat) && !isNaN(s.lng);
             const isOut = s.outOfRadius;
             return `
-              <div style="padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px;margin-bottom:10px;background:#fff;">
+              <div style="padding:10px 12px;border:1px ${hasGps ? "solid #e2e8f0" : "dashed #cbd5e1"};border-radius:10px;margin-bottom:10px;background:${hasGps ? "#fff" : "#f8fafc"};">
                 <div style="display:flex;justify-content:space-between;align-items:flex-start;">
                   <div>
                     <strong style="font-size:13px;color:#1e293b;">${name}</strong>
                     <span class="pill pill-orange" style="margin-left:4px;font-size:10px;">${empId}</span>
                   </div>
-                  <span class="pill ${isOut ? "pill-orange" : "pill-green"}" style="font-size:10px;">
-                    ${isOut ? `${s.distance || 0}m away` : "In Office"}
+                  <span class="pill ${hasGps ? (isOut ? "pill-orange" : "pill-green") : "pill-gray"}" style="font-size:10px;">
+                    ${hasGps ? (isOut ? `${s.distance || 0}m away` : "In Office") : "No GPS"}
                   </span>
                 </div>
                 <div style="font-size:11.5px;color:var(--muted);margin-top:4px;">
-                  🕒 ${fmtTime(s.checkInAt)} • ${s.activity}
+                  🕒 ${fmtTime(s.checkInAt)} • ${s.activity} (${s.method || (hasGps ? "GPS" : "No GPS")})
                 </div>
-                <div style="font-size:11px;color:#475569;margin-top:2px;">
-                  📍 ${Number(s.lat).toFixed(5)}, ${Number(s.lng).toFixed(5)}
-                </div>
-                <div style="margin-top:8px;display:flex;gap:6px;">
-                  <button class="btn-sm btn-outline" style="padding:3px 8px;font-size:11px;" onclick="zoomDesktopMapTo(${s.lat}, ${s.lng}, '${name.replace(/'/g, "\\'")}', '${fmtTime(s.checkInAt)}')">🎯 Focus Pin</button>
-                  <a href="https://www.google.com/maps?q=${s.lat},${s.lng}" target="_blank" class="btn-sm btn-primary" style="padding:3px 8px;font-size:11px;text-decoration:none;display:inline-flex;align-items:center;">Google Maps ↗</a>
-                </div>
+                ${hasGps ? `
+                  <div style="font-size:11px;color:#475569;margin-top:2px;">
+                    📍 ${Number(s.lat).toFixed(5)}, ${Number(s.lng).toFixed(5)}
+                  </div>
+                  <div style="margin-top:8px;display:flex;gap:6px;">
+                    <button class="btn-sm btn-outline" style="padding:3px 8px;font-size:11px;" onclick="zoomDesktopMapTo(${s.lat}, ${s.lng}, '${name.replace(/'/g, "\\'")}', '${fmtTime(s.checkInAt)}')">🎯 Focus Pin</button>
+                    <a href="https://www.google.com/maps?q=${s.lat},${s.lng}" target="_blank" class="btn-sm btn-primary" style="padding:3px 8px;font-size:11px;text-decoration:none;display:inline-flex;align-items:center;">Google Maps ↗</a>
+                  </div>
+                ` : `
+                  <div style="font-size:11px;color:#64748b;margin-top:4px;font-style:italic;">
+                    ⚠️ Checked in without GPS location
+                  </div>
+                `}
               </div>
             `;
           }).join("")}
