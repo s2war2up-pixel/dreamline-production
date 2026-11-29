@@ -419,10 +419,10 @@ async function handleSignIn() {
         p = created[0];
       }
       const devId = getDeviceId();
-      if (p.device_lock_enabled && p.device_id && p.device_id !== devId) {
+      if (p.role !== "admin" && p.device_lock_enabled && p.device_id && p.device_id !== devId) {
         throw new Error("Account locked to another device. Ask Admin to reset.");
       }
-      if (!p.device_id) {
+      if (p.role !== "admin" && !p.device_id) {
         await supabaseFetch(`/rest/v1/profiles?id=eq.${p.id}`, { method: "PATCH", body: JSON.stringify({ device_id: devId }) });
       }
       if (window.IS_ADMIN_PORTAL && p.role !== "admin") {
@@ -444,10 +444,10 @@ async function handleSignIn() {
   );
   if (!found) return toast("Invalid Employee ID / Email or password");
   const devId = getDeviceId();
-  if (found.deviceId && found.deviceId !== devId) {
+  if (found.role !== "admin" && found.deviceId && found.deviceId !== devId) {
     return toast("Locked to another phone! Ask Admin to reset Device Lock.");
   }
-  if (!found.deviceId) found.deviceId = devId;
+  if (found.role !== "admin" && !found.deviceId) found.deviceId = devId;
   state.sessionUser = found;
   saveState();
   enterApp();
