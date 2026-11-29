@@ -512,13 +512,25 @@ async function syncCloudData() {
     }));
     const me = state.officers.find((o) => o.id === state.sessionUser.id);
     if (me) state.sessionUser.locRequired = me.locRequired;
-    state.sessions = sess.map((s) => ({
-      id: s.id, userId: s.user_id, date: s.session_date, activity: s.activity_type,
-      checkInAt: s.check_in_at, checkOutAt: s.check_out_at, distance: s.distance_meters,
-      outOfRadius: s.out_of_radius, isLate: s.is_late, method: s.check_in_method, selfie: s.selfie_data,
-      lat: s.check_in_lat != null ? Number(s.check_in_lat) : null,
-      lng: s.check_in_lng != null ? Number(s.check_in_lng) : null
-    }));
+    state.sessions = sess.map((s) => {
+      const hasGps = s.check_in_lat != null && s.check_in_lng != null;
+      let dispMethod = s.check_in_method || "GPS";
+      if (dispMethod === "GPS") {
+        if (!hasGps) dispMethod = "No GPS";
+        else if (s.out_of_radius === false) dispMethod = "GPS (In Office)";
+        else dispMethod = "GPS";
+      }
+      if (s.selfie_data && !dispMethod.includes("Selfie")) {
+        dispMethod = "Selfie+" + dispMethod;
+      }
+      return {
+        id: s.id, userId: s.user_id, date: s.session_date, activity: s.activity_type,
+        checkInAt: s.check_in_at, checkOutAt: s.check_out_at, distance: s.distance_meters,
+        outOfRadius: s.out_of_radius, isLate: s.is_late, method: dispMethod, selfie: s.selfie_data,
+        lat: s.check_in_lat != null ? Number(s.check_in_lat) : null,
+        lng: s.check_in_lng != null ? Number(s.check_in_lng) : null
+      };
+    });
     state.leaves = lvs.map((l) => ({
       id: l.id, userId: l.user_id, type: l.leave_type, start: l.start_date,
       end: l.end_date, halfDay: l.is_half_day, reason: l.reason, status: l.status
@@ -750,6 +762,7 @@ async function handleCheckIn(activity = "Work", withGps = null) {
 
   if (state.mode === "cloud") {
     try {
+      const cloudMethod = (newSession.method && newSession.method.includes("QR")) ? "QR" : "GPS";
       const inserted = await supabaseFetch("/rest/v1/attendance_sessions", {
         method: "POST",
         headers: { Prefer: "return=representation" },
@@ -764,14 +777,15 @@ async function handleCheckIn(activity = "Work", withGps = null) {
           distance_meters: distance,
           out_of_radius: outOfRadius,
           is_late: isLate,
-          check_in_method: newSession.method,
+          check_in_method: cloudMethod,
           selfie_data: selfieData,
           exception_status: outOfRadius || isLate ? "pending" : "none"
         })
       });
-      if (inserted[0]) newSession.id = inserted[0].id;
+      if (inserted && inserted[0]) newSession.id = inserted[0].id;
     } catch (e) {
-      return toast("Cloud save failed: " + e.message);
+      console.warn("Cloud save warning:", e);
+      toast("⚠️ Cloud sync notice: " + e.message);
     }
   }
 
@@ -804,7 +818,7 @@ async function handleCheckOut() {
         body: JSON.stringify({ check_out_at: nowIso })
       });
     } catch (e) {
-      return toast("Cloud checkout failed: " + e.message);
+      console.warn("Cloud checkout notice:", e);
     }
   }
   saveState();
@@ -1453,19 +1467,20 @@ async function saveEditedSession(sessionId) {
 
   if (state.mode === "cloud") {
     try {
+      const cloudMethod = (s.method && s.method.includes("QR")) ? "QR" : "GPS";
       await supabaseFetch(`/rest/v1/attendance_sessions?id=eq.${sessionId}`, {
         method: "PATCH",
         body: JSON.stringify({
-          date: s.date,
-          activity: s.activity,
-          method: s.method,
+          session_date: s.date,
+          activity_type: s.activity,
+          check_in_method: cloudMethod,
           is_late: s.isLate,
           check_in_at: s.checkInAt,
           check_out_at: s.checkOutAt,
           distance_meters: s.distance,
           out_of_radius: s.outOfRadius,
-          lat: s.lat,
-          lng: s.lng
+          check_in_lat: s.lat,
+          check_in_lng: s.lng
         })
       });
     } catch (e) {
@@ -2861,71 +2876,6 @@ async function saveDesktopRules() {
   toast("Office rules saved!");
 }
 
-/* Admin Manual Attendance & Force Check-Out */
-function openManualAttendanceModal() {
-  const empOptions = state.officers.filter((o) => o.role !== "admin").map((o) =>
-    `<option value="${o.id}">${o.empId || "EMP"} — ${o.name}</option>`
-  ).join("");
-  openModal("Mark Employee Attendance (Admin)", `
-    <div class="field"><label>Select Employee</label><div class="input-box"><select id="ma-emp">${empOptions}</select></div></div>
-    <div class="field"><label>Date</label><div class="input-box"><input id="ma-date" type="date" value="${todayStr()}" /></div></div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-      <div class="field"><label>Check-In Time</label><div class="input-box"><input id="ma-in" type="time" value="09:30" /></div></div>
-      <div class="field"><label>Check-Out Time (Optional)</label><div class="input-box"><input id="ma-out" type="time" value="18:30" /></div></div>
-    </div>
-    <div class="field"><label>Activity</label><div class="input-box"><select id="ma-act"><option value="Work">Work</option><option value="Field Visit">Field Visit</option><option value="Training">Training</option></select></div></div>
-    <button class="btn-primary" onclick="submitManualAttendance()">Save Attendance</button>
-  `);
-}
-
-async function submitManualAttendance() {
-  const userId = document.getElementById("ma-emp").value;
-  const date = document.getElementById("ma-date").value;
-  const inTime = document.getElementById("ma-in").value;
-  const outTime = document.getElementById("ma-out").value;
-  const activity = document.getElementById("ma-act").value;
-  if (!userId || !date || !inTime) return toast("Select employee, date & check-in time");
-
-  const checkInAt = new Date(`${date}T${inTime}:00`).toISOString();
-  const checkOutAt = outTime ? new Date(`${date}T${outTime}:00`).toISOString() : null;
-
-  const newSes = {
-    id: "ses-" + Date.now(),
-    userId, date, activity, checkInAt, checkOutAt,
-    distance: 0, outOfRadius: false, isLate: false, method: "GPS", selfie: null
-  };
-
-  if (state.mode === "cloud") {
-    try {
-      const inserted = await supabaseFetch("/rest/v1/attendance_sessions", {
-        method: "POST",
-        headers: { Prefer: "return=representation" },
-        body: JSON.stringify({
-          company_id: state.sessionUser.companyId,
-          user_id: userId,
-          session_date: date,
-          activity_type: activity,
-          check_in_at: checkInAt,
-          check_out_at: checkOutAt,
-          distance_meters: 0,
-          out_of_radius: false,
-          is_late: false,
-          check_in_method: "GPS",
-          exception_status: "approved"
-        })
-      });
-      if (inserted[0]) newSes.id = inserted[0].id;
-    } catch (e) {
-      return toast("Cloud save failed: " + e.message);
-    }
-  }
-
-  state.sessions.unshift(newSes);
-  saveState();
-  closeModal();
-  renderAll();
-  toast("Manual attendance marked!");
-}
 /* GPS & Map Helpers */
 function openLocationMapModal(sessionId) {
   const s = state.sessions.find((x) => x.id === sessionId);
